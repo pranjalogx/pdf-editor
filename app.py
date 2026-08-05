@@ -17,12 +17,50 @@ Run locally:
 import base64
 import io
 import os
+import re
 import zipfile
 
 import fitz  # PyMuPDF
 import streamlit as st
 
 st.set_page_config(page_title="Super Organics - PDF Editor", layout="centered")
+
+# ---------------------------------------------------------------------------
+# Header: logo + title (mixed-font, matches the Super Organics brand look)
+# ---------------------------------------------------------------------------
+# Rendered BEFORE the password check, on purpose, so the login screen shows
+# the same branding as the rest of the app — not just a bare password box.
+
+_LOGO_PATH = os.path.join(os.path.dirname(__file__), "assets", "logo.png")
+
+
+def _logo_data_uri(path):
+    try:
+        with open(path, "rb") as f:
+            encoded = base64.b64encode(f.read()).decode()
+        return f"data:image/png;base64,{encoded}"
+    except FileNotFoundError:
+        return None
+
+
+_logo_uri = _logo_data_uri(_LOGO_PATH)
+_logo_html = f'<img src="{_logo_uri}" alt="Super Organics logo" style="height:36px;" />' if _logo_uri else ""
+
+st.markdown(
+    f"""
+    <style>
+    @import url('https://fonts.googleapis.com/css2?family=Special+Elite&display=swap');
+    .app-header {{ display:flex; align-items:center; gap:14px; margin-bottom:0.25rem; }}
+    .app-header-title {{ font-size:28px; font-weight:600; line-height:1.2; }}
+    .app-header-title .pdf-editor {{ font-family:'Special Elite', monospace; font-weight:400; }}
+    </style>
+    <div class="app-header">
+        {_logo_html}
+        <span class="app-header-title">Super Organics - <span class="pdf-editor">PDF Editor</span></span>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
 
 # ---------------------------------------------------------------------------
 # Password protection
@@ -61,41 +99,6 @@ def check_password():
 
 if not check_password():
     st.stop()
-
-# ---------------------------------------------------------------------------
-# Header: logo + title (mixed-font, matches the Super Organics brand look)
-# ---------------------------------------------------------------------------
-
-_LOGO_PATH = os.path.join(os.path.dirname(__file__), "assets", "logo.png")
-
-
-def _logo_data_uri(path):
-    try:
-        with open(path, "rb") as f:
-            encoded = base64.b64encode(f.read()).decode()
-        return f"data:image/png;base64,{encoded}"
-    except FileNotFoundError:
-        return None
-
-
-_logo_uri = _logo_data_uri(_LOGO_PATH)
-_logo_html = f'<img src="{_logo_uri}" alt="Super Organics logo" style="height:36px;" />' if _logo_uri else ""
-
-st.markdown(
-    f"""
-    <style>
-    @import url('https://fonts.googleapis.com/css2?family=Special+Elite&display=swap');
-    .app-header {{ display:flex; align-items:center; gap:14px; margin-bottom:0.25rem; }}
-    .app-header-title {{ font-size:28px; font-weight:600; line-height:1.2; }}
-    .app-header-title .pdf-editor {{ font-family:'Special Elite', monospace; font-weight:400; }}
-    </style>
-    <div class="app-header">
-        {_logo_html}
-        <span class="app-header-title">Super Organics - <span class="pdf-editor">PDF Editor</span></span>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
 
 
 # ---------------------------------------------------------------------------
@@ -214,20 +217,56 @@ def _capture_span_style(page, rect):
     return None
 
 
+_SUBSET_PREFIX_RE = re.compile(r"^[A-Z]{6}\+")
+
+
+def _normalize_font_name(name):
+    """Strip a PDF subset prefix (e.g. 'ABCDEF+') and normalize case, so
+    'ABCDEF+ProximaNova-Regular' and 'ProximaNova-Regular' are recognized
+    as the same font."""
+    if not name:
+        return ""
+    return _SUBSET_PREFIX_RE.sub("", name).strip().lower()
+
+
 def _get_embedded_font_buffer(doc, page, font_name):
-    """Try to pull the exact embedded font file used for `font_name` on this
-    page, so the replacement text can reuse the identical font (not just a
-    lookalike). Returns (fontbuffer, ext) or (None, None) if unavailable."""
+    """
+    Try to pull the exact embedded font file used for `font_name` on this
+    page, so the replacement text can reuse the identical font rather than
+    a lookalike substitute. Matching is done loosely (ignoring subset
+    prefixes and case, and falling back to a partial match) since PyMuPDF
+    doesn't always report font names identically between get_text('dict')
+    spans and get_fonts(). Returns (fontbuffer, ext) or (None, None) if no
+    usable embedded font file could be found.
+    """
+    target = _normalize_font_name(font_name)
+    if not target:
+        return None, None
+
+    exact_matches = []
+    partial_matches = []
+
     for f in page.get_fonts(full=True):
         xref, ext, ftype, base_name, ref_name, encoding = f[:6]
-        if base_name == font_name or ref_name == font_name:
-            try:
-                extracted = doc.extract_font(xref)
-                fontbuffer = extracted[3] if len(extracted) > 3 else None
-                if fontbuffer:
-                    return fontbuffer, ext
-            except Exception:
-                pass
+        if ext == "n/a":
+            continue  # not actually embedded — nothing to extract
+        norm_base = _normalize_font_name(base_name)
+        norm_ref = _normalize_font_name(ref_name)
+        if target == norm_base or target == norm_ref:
+            exact_matches.append(xref)
+        elif target in norm_base or norm_base in target:
+            partial_matches.append(xref)
+
+    for xref in exact_matches + partial_matches:
+        try:
+            extracted = doc.extract_font(xref)
+            fontbuffer = extracted[3] if len(extracted) > 3 else None
+            extracted_ext = extracted[1] if len(extracted) > 1 else None
+            if fontbuffer:
+                return fontbuffer, extracted_ext
+        except Exception:
+            continue
+
     return None, None
 
 
@@ -266,6 +305,33 @@ def _detect_background_fill(page, rect, fallback):
                 best_area, best_fill = area, fill
 
     return best_fill if best_fill is not None else fallback
+
+
+def _capture_background_patch(page, rect, page_width, zoom=4):
+    """
+    Some templates (e.g. Cambium's header) have a decorative pattern behind
+    the text rather than a flat color, which a flat-color redaction would
+    otherwise erase, leaving a visible flat patch. This grabs a same-size
+    swatch of whatever's on the same horizontal band just to the right of
+    `rect` (skipping past the current text, still checked to be clear of
+    any other text/objects) to use as a textured replacement — restoring
+    the look of the original pattern instead of flattening it.
+
+    Returns a Pixmap, or None if no safe/clear spot could be found (in
+    which case the caller just keeps the flat background color, unchanged
+    from before).
+    """
+    try:
+        gap = 25
+        sample_rect = fitz.Rect(rect.x1 + gap, rect.y0, rect.x1 + gap + rect.width, rect.y1)
+        if sample_rect.x1 > page_width - 10:
+            return None
+        # Only use this spot if it's genuinely clear of other text/content
+        if page.get_text("words", clip=sample_rect):
+            return None
+        return page.get_pixmap(clip=sample_rect, matrix=fitz.Matrix(zoom, zoom))
+    except Exception:
+        return None
 
 
 def replace_labeled_field(page, label, new_lines, right_boundary_fraction, fallback_bg):
@@ -310,6 +376,7 @@ def replace_labeled_field(page, label, new_lines, right_boundary_fraction, fallb
         # redacting, since redaction removes the underlying text entirely.
         style = _capture_span_style(page, rect) or {}
         style["bg"] = _detect_background_fill(page, rect, fallback_bg)
+        style["bg_patch"] = _capture_background_patch(page, rect, page_width)
         redact_rects.append(rect)
         styles.append(style)
 
@@ -322,6 +389,17 @@ def replace_labeled_field(page, label, new_lines, right_boundary_fraction, fallb
         page.add_redact_annot(rect, fill=style.get("bg", fallback_bg))
     page.apply_redactions()
 
+    # If the background isn't a flat color (e.g. a decorative pattern
+    # behind Cambium's header text), paste back a same-row swatch sampled
+    # before redaction, so the texture isn't left as a flat patch.
+    for rect, style in zip(redact_rects, styles):
+        patch = style.get("bg_patch")
+        if patch is not None:
+            try:
+                page.insert_image(rect, pixmap=patch)
+            except Exception:
+                pass
+
     # Stamp in the new text, reusing the original font/size/color/position
     for rect, style, text in zip(redact_rects, styles, new_lines):
         if not text:
@@ -333,13 +411,17 @@ def replace_labeled_field(page, label, new_lines, right_boundary_fraction, fallb
         orig_font_name = style.get("font", "")
         flags = style.get("flags", 0)
 
+        use_font = None
         fontbuffer, _ext = _get_embedded_font_buffer(page.parent, page, orig_font_name)
         if fontbuffer:
             # Reuse the exact original embedded font
             alias = "".join(ch for ch in orig_font_name if ch.isalnum()) or "origfont"
-            page.insert_font(fontname=alias, fontbuffer=fontbuffer)
-            use_font = alias
-        else:
+            try:
+                page.insert_font(fontname=alias, fontbuffer=fontbuffer)
+                use_font = alias
+            except Exception:
+                use_font = None
+        if not use_font:
             # Fall back to the closest base-14 match, preserving bold/italic
             use_font = _resolve_fallback_font(flags)
 

@@ -5,6 +5,24 @@ Name**, **Attention**, **Address**) on Certificate of Analysis PDFs — from
 multiple lab templates (Cora Science, Cambium Analytica, more addable
 later) — and lets you download the edited file(s).
 
+## Recent fixes
+
+- **Font matching is now more robust.** Previously, if the exact embedded
+  font couldn't be matched by name, the app silently fell back to a plain
+  Helvetica substitute — which looked subtly different from fonts like
+  Calibri or ProximaNova. Font matching now ignores PDF subset prefixes
+  (e.g. `ABCDEF+`) and case, and falls back only if the real font genuinely
+  can't be found or loaded — so replaced text reliably matches the
+  original font.
+- **Cambium's decorative header pattern is now preserved.** The purple
+  header isn't a flat color — it has a subtle pattern behind the text.
+  Before, redacting text there left a faint flat "patch." The app now
+  samples a same-row swatch of the pattern from a clear nearby spot and
+  restores it before writing the new text, so the background stays intact.
+- **Dedicated login screen.** The password prompt now appears alongside the
+  same logo and title as the rest of the app, rather than a bare password
+  box.
+
 ## How it works
 
 Instead of hardcoding the old text to find-and-replace (which would break
