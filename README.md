@@ -1,0 +1,132 @@
+# COA Customer Info Editor
+
+A Streamlit app that overwrites customer-identifying fields (**Client
+Name**, **Attention**, **Address**) on Certificate of Analysis PDFs — from
+multiple lab templates (Cora Science, Cambium Analytica, more addable
+later) — and lets you download the edited file(s).
+
+## How it works
+
+Instead of hardcoding the old text to find-and-replace (which would break
+every week when the old value changes), the app:
+
+1. Locates the field **labels** ("Client:", "Attention:", "Address:")
+   **on every page of the PDF** — some reports repeat these fields on more
+   than one page (e.g. page 1 and page 3), and all occurrences get updated.
+2. Reads whatever text currently sits to the right of (and, for Address,
+   below) each label.
+3. Redacts that region (whites it out, actually removing the underlying
+   text — not just covering it visually) and stamps your new text into the
+   same spot.
+
+This means it keeps working automatically each week without any code
+changes, as long as the label text and general layout stay the same.
+
+## Password
+
+The app is protected by a password: **`Super.Easy`**
+
+Whoever opens the link will need to type this in before they can see or use
+anything. Nothing is shown until the correct password is entered.
+
+### Changing the password later
+You don't need to edit the code. On Streamlit Community Cloud:
+1. Go to your app's page, click the **⋮** menu → **Settings** → **Secrets**
+2. Add:
+   ```
+   APP_PASSWORD = "your-new-password"
+   ```
+3. Save — the app restarts automatically with the new password.
+
+If no `APP_PASSWORD` secret is set, it falls back to `Super.Easy`.
+
+## Setup
+
+```bash
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+This opens the app in your browser (usually `http://localhost:8501`).
+
+## Usage
+
+1. Upload one or more PDFs.
+2. Fill in whichever fields you need to change — **everything is optional**.
+   You can fill just one field (e.g. only Custom Field 1) and leave the
+   rest blank; only what you fill in gets touched.
+3. Click **Apply Changes**.
+4. Download the updated PDF(s) — individually, or all at once as a ZIP if
+   you uploaded more than one.
+
+### Built-in fields
+Client Name, Attention, Address Line 1 / Line 2 — matched against each
+template's known layout (see the table below).
+
+### Custom fields
+Two extra slots where you type the **exact label text** as it appears in
+the PDF (e.g. `Name:`) and the new value to replace it with. Unlike the
+built-in fields, custom fields:
+- search **every page** of the PDF, not just page 1
+- aren't restricted to a specific column, so they can match a label
+  anywhere on the page
+- only support a single-line value (not a 2-line field like Address)
+- work on any template, since you're telling the app exactly what text to
+  find
+
+Both the label and value must be filled in for a custom field to be used —
+if only one is filled, that field is skipped with a warning so you notice.
+
+## Deploying so you don't have to run it locally
+
+If you'd rather have a hosted link instead of running this on your machine
+each time:
+
+- Push this folder to a GitHub repo and deploy free on
+  [Streamlit Community Cloud](https://streamlit.io/cloud) (a few clicks,
+  no server management).
+- Or run it internally on a small VM/Docker container if it needs to stay
+  on your company network.
+
+## Supported lab templates
+
+The app auto-detects which lab issued the report (from text that's reliably
+present in the PDF, like a footer disclaimer) and only touches fields that
+actually exist on that template:
+
+| Lab | Fields it updates | Notes |
+|---|---|---|
+| **Cora Science** | Client, Attention, Address (2 lines) | White page background |
+| **Cambium Analytica** | Client only | Dark purple header band — the app detects and restores this background color automatically so redacting the old client name doesn't leave a white patch on the banner |
+| Unrecognized template | Client, Attention, Address (best-effort) | Flagged in the app so you can double-check the result |
+
+If you batch-upload a mix of Cora Science and Cambium PDFs together with all
+four fields filled in, each file only gets the fields its own template
+actually has — Attention/Address are silently skipped for Cambium files,
+no error shown.
+
+### Adding another lab later
+
+Each lab is just one entry in the `TEMPLATES` dict at the top of `app.py`:
+a snippet of text to recognize it by, which fields it has, and its
+background color (or leave it as white if there's no colored banner). No
+other code changes needed.
+
+## Notes / limitations- Assumes the Customer Information fields, wherever they repeat, use the
+  **same column layout** each time (both Cora Science and Cambium
+  Analytica templates keep the same left-column position on every page
+  they appear on). If a lab ever places the same field in a different
+  column on a later page, that occurrence may need its own boundary rule —
+  let me know and I can add it.
+- If a label can't be found (e.g. a differently formatted PDF), the app
+  will warn you which field it skipped rather than silently failing.
+- **Font, size, color, and position are preserved automatically.** Before
+  redacting each field, the app reads the exact font, size, color, and
+  baseline position of the existing text. When possible it re-embeds and
+  reuses the *exact* original font file; if that specific font can't be
+  extracted, it falls back to the closest Helvetica match while still
+  preserving bold/italic styling. Nothing about layout/style needs to be
+  configured manually.
+- If a new lab's template changes its label wording or layout, the label
+  search will still work as long as the label strings themselves don't
+  change; otherwise add/adjust its entry in `TEMPLATES`.
