@@ -558,11 +558,15 @@ def edit_coa_pdf(
 
     # Custom fields: user-defined label/value pairs, single line, searched
     # (and replaced on) every page — not restricted to this template's known
-    # layout, since these can point at any field on any lab's PDF (e.g.
-    # "Name:" in the Sample Information block).
+    # column layout, since these can point at any field on any lab's PDF
+    # (e.g. "Name:" in the Sample Information block). Still uses THIS
+    # template's own detected background color as a fallback (not a
+    # hardcoded white), so a custom field pointed at a field that happens
+    # to sit on a colored banner (e.g. "Client:" on Cambium) doesn't leave
+    # a wrong-colored patch.
     for label, value in custom_fields:
         results[f'Custom "{label}"'] = replace_labeled_field_all_pages(
-            doc, label, [value], right_boundary_fraction=1.0, fallback_bg=(1, 1, 1)
+            doc, label, [value], right_boundary_fraction=1.0, fallback_bg=fallback_bg
         )
 
     out = io.BytesIO()
