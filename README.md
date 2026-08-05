@@ -14,14 +14,19 @@ later) — and lets you download the edited file(s).
   (e.g. `ABCDEF+`) and case, and falls back only if the real font genuinely
   can't be found or loaded — so replaced text reliably matches the
   original font.
-- **Cambium's decorative header pattern is now preserved.** The purple
-  header isn't a flat color — it has a subtle pattern behind the text.
-  Before, redacting text there left a faint flat "patch." The app now
-  samples a same-row swatch of the pattern from a clear nearby spot and
-  restores it before writing the new text, so the background stays intact.
-- **Dedicated login screen.** The password prompt now appears alongside the
-  same logo and title as the rest of the app, rather than a bare password
-  box.
+- **Cambium's decorative header pattern is now preserved (best-effort).**
+  The purple header isn't a flat color — it has a subtle pattern behind
+  the text. The app samples a same-style swatch from a clear nearby spot
+  (right, left, above, or below — whichever is clear of other content),
+  feathers its edges, and restores it before writing new text, so the
+  background blends in rather than showing as a flat, hard-edged patch.
+  This is a best-effort visual match (there's no access to the original
+  design file), so it may not be flawless in every case, but should look
+  right the vast majority of the time.
+- **Dedicated login screen.** A centered logo + "PDF Editor" appear above
+  the password field before anything else in the app is shown; the same
+  branding (smaller, left-aligned) appears atop the main app after
+  logging in.
 
 ## How it works
 

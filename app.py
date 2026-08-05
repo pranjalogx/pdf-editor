@@ -26,10 +26,11 @@ import streamlit as st
 st.set_page_config(page_title="Super Organics - PDF Editor", layout="centered")
 
 # ---------------------------------------------------------------------------
-# Header: logo + title (mixed-font, matches the Super Organics brand look)
+# Branding: logo + "PDF Editor" (typewriter-style font)
 # ---------------------------------------------------------------------------
-# Rendered BEFORE the password check, on purpose, so the login screen shows
-# the same branding as the rest of the app — not just a bare password box.
+# Shown on both the login screen (larger, centered) and the main app header
+# (smaller, left-aligned) — see render_login_screen() / render_main_header()
+# below, called after the password check further down.
 
 _LOGO_PATH = os.path.join(os.path.dirname(__file__), "assets", "logo.png")
 
@@ -44,23 +45,47 @@ def _logo_data_uri(path):
 
 
 _logo_uri = _logo_data_uri(_LOGO_PATH)
-_logo_html = f'<img src="{_logo_uri}" alt="Super Organics logo" style="height:36px;" />' if _logo_uri else ""
 
 st.markdown(
-    f"""
-    <style>
-    @import url('https://fonts.googleapis.com/css2?family=Special+Elite&display=swap');
-    .app-header {{ display:flex; align-items:center; gap:14px; margin-bottom:0.25rem; }}
-    .app-header-title {{ font-size:28px; font-weight:600; line-height:1.2; }}
-    .app-header-title .pdf-editor {{ font-family:'Special Elite', monospace; font-weight:400; }}
-    </style>
-    <div class="app-header">
-        {_logo_html}
-        <span class="app-header-title">Super Organics - <span class="pdf-editor">PDF Editor</span></span>
-    </div>
-    """,
+    "<style>@import url('https://fonts.googleapis.com/css2?family=Special+Elite&display=swap');</style>",
     unsafe_allow_html=True,
 )
+
+
+def _logo_img_html(height_px):
+    if not _logo_uri:
+        return ""
+    return f'<img src="{_logo_uri}" alt="Super Organics logo" style="height:{height_px}px;" />'
+
+
+def render_login_brand():
+    """Larger, centered logo + 'PDF Editor' — shown above the password box."""
+    st.markdown(
+        f"""
+        <div style="display:flex; flex-direction:column; align-items:center;
+                    text-align:center; padding:1.5rem 0 0.5rem;">
+            {_logo_img_html(90)}
+            <p style="font-family:'Special Elite', monospace; font-size:20px;
+                      color:var(--text-secondary, #666); margin:12px 0 0;">PDF Editor</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_main_header():
+    """Smaller, left-aligned logo + 'PDF Editor' — shown atop the main app."""
+    st.markdown(
+        f"""
+        <div style="display:flex; flex-direction:column; align-items:flex-start; margin-bottom:1rem;">
+            {_logo_img_html(48)}
+            <p style="font-family:'Special Elite', monospace; font-size:16px;
+                      color:var(--text-secondary, #666); margin:6px 0 0;">PDF Editor</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
 
 # ---------------------------------------------------------------------------
 # Password protection
@@ -74,31 +99,36 @@ st.markdown(
 DEFAULT_APP_PASSWORD = "Super.Easy"
 
 
-def check_password():
-    """Show a password prompt; return True once the correct password has
-    been entered (remembered for the rest of the session)."""
+def is_authenticated():
+    return bool(st.session_state.get("password_correct"))
 
-    def password_entered():
+
+def render_login_screen():
+    """Dedicated login screen: brand block + password field + submit button.
+    Nothing about the rest of the app is shown until this succeeds."""
+    render_login_brand()
+
+    with st.form("login_form"):
+        pwd = st.text_input("Password", type="password")
+        submitted = st.form_submit_button("Unlock Editor", type="primary")
+
+    if submitted:
         correct = st.secrets.get("APP_PASSWORD", DEFAULT_APP_PASSWORD)
-        if st.session_state.get("password_input", "") == correct:
+        if pwd == correct:
             st.session_state["password_correct"] = True
-            del st.session_state["password_input"]  # don't keep it in memory
+            st.rerun()
         else:
             st.session_state["password_correct"] = False
 
-    if st.session_state.get("password_correct"):
-        return True
-
-    st.text_input(
-        "Password", type="password", on_change=password_entered, key="password_input"
-    )
     if st.session_state.get("password_correct") is False:
         st.error("😕 Incorrect password")
-    return False
 
 
-if not check_password():
+if not is_authenticated():
+    render_login_screen()
     st.stop()
+
+render_main_header()
 
 
 # ---------------------------------------------------------------------------
@@ -307,31 +337,68 @@ def _detect_background_fill(page, rect, fallback):
     return best_fill if best_fill is not None else fallback
 
 
-def _capture_background_patch(page, rect, page_width, zoom=4):
+def _capture_background_patch(page, rect, page_width, page_height, zoom=4, feather_px=6):
     """
     Some templates (e.g. Cambium's header) have a decorative pattern behind
     the text rather than a flat color, which a flat-color redaction would
-    otherwise erase, leaving a visible flat patch. This grabs a same-size
-    swatch of whatever's on the same horizontal band just to the right of
-    `rect` (skipping past the current text, still checked to be clear of
-    any other text/objects) to use as a textured replacement — restoring
-    the look of the original pattern instead of flattening it.
+    otherwise erase, leaving a visible flat patch. This tries several
+    same-size spots near `rect` (right, left, below, above — whichever is
+    genuinely clear of other text/content) and samples whatever pattern is
+    there to use as a textured replacement. The sampled patch has its edges
+    feathered (faded via alpha) so it blends into the surrounding fill
+    gradually rather than leaving a hard rectangular seam.
 
-    Returns a Pixmap, or None if no safe/clear spot could be found (in
-    which case the caller just keeps the flat background color, unchanged
-    from before).
+    Returns PNG bytes (RGBA, feathered edges), or None if no safe/clear
+    spot could be found nearby (in which case the caller just keeps the
+    flat background color, unchanged from before).
     """
-    try:
-        gap = 25
-        sample_rect = fitz.Rect(rect.x1 + gap, rect.y0, rect.x1 + gap + rect.width, rect.y1)
-        if sample_rect.x1 > page_width - 10:
-            return None
-        # Only use this spot if it's genuinely clear of other text/content
-        if page.get_text("words", clip=sample_rect):
-            return None
-        return page.get_pixmap(clip=sample_rect, matrix=fitz.Matrix(zoom, zoom))
-    except Exception:
-        return None
+    gap = 25
+    w, h = rect.width, rect.height
+    candidates = [
+        fitz.Rect(rect.x1 + gap, rect.y0, rect.x1 + gap + w, rect.y1),   # right
+        fitz.Rect(rect.x0 - gap - w, rect.y0, rect.x0 - gap, rect.y1),   # left
+        fitz.Rect(rect.x0, rect.y1 + gap * 0.3, rect.x1, rect.y1 + gap * 0.3 + h),  # below
+        fitz.Rect(rect.x0, rect.y0 - gap * 0.3 - h, rect.x1, rect.y0 - gap * 0.3),  # above
+    ]
+
+    for cand in candidates:
+        if cand.x0 < 0 or cand.x1 > page_width or cand.y0 < 0 or cand.y1 > page_height:
+            continue
+        try:
+            if page.get_text("words", clip=cand):
+                continue  # not clear of other text — skip this spot
+            pix = page.get_pixmap(clip=cand, matrix=fitz.Matrix(zoom, zoom))
+            return _feather_pixmap(pix, feather_px=feather_px)
+        except Exception:
+            continue
+
+    return None
+
+
+def _feather_pixmap(pix, feather_px=6):
+    """Convert a PyMuPDF Pixmap into feathered-edge PNG bytes (alpha fades
+    to 0 at the border), so pasting it back over a redacted area blends
+    smoothly instead of showing a hard rectangular edge."""
+    from PIL import Image
+    import numpy as np
+
+    img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+    arr = np.array(img).astype(np.float32)
+    h, w = arr.shape[:2]
+    f = max(1, min(feather_px, h // 2, w // 2))
+
+    alpha = np.full((h, w), 255.0, dtype=np.float32)
+    ramp = np.linspace(0, 255, f)
+    alpha[:f, :] = np.minimum(alpha[:f, :], ramp[:, None])
+    alpha[-f:, :] = np.minimum(alpha[-f:, :], ramp[::-1][:, None])
+    alpha[:, :f] = np.minimum(alpha[:, :f], ramp[None, :])
+    alpha[:, -f:] = np.minimum(alpha[:, -f:], ramp[::-1][None, :])
+
+    rgba = np.dstack([arr, alpha]).astype(np.uint8)
+    out_img = Image.fromarray(rgba, "RGBA")
+    buf = io.BytesIO()
+    out_img.save(buf, format="PNG")
+    return buf.getvalue()
 
 
 def replace_labeled_field(page, label, new_lines, right_boundary_fraction, fallback_bg):
@@ -352,6 +419,7 @@ def replace_labeled_field(page, label, new_lines, right_boundary_fraction, fallb
     label_rect = hits[0]
 
     page_width = page.rect.width
+    page_height = page.rect.height
     right_x = page_width * right_boundary_fraction
     words = page.get_text("words")
 
@@ -376,7 +444,7 @@ def replace_labeled_field(page, label, new_lines, right_boundary_fraction, fallb
         # redacting, since redaction removes the underlying text entirely.
         style = _capture_span_style(page, rect) or {}
         style["bg"] = _detect_background_fill(page, rect, fallback_bg)
-        style["bg_patch"] = _capture_background_patch(page, rect, page_width)
+        style["bg_patch"] = _capture_background_patch(page, rect, page_width, page_height)
         redact_rects.append(rect)
         styles.append(style)
 
@@ -391,12 +459,13 @@ def replace_labeled_field(page, label, new_lines, right_boundary_fraction, fallb
 
     # If the background isn't a flat color (e.g. a decorative pattern
     # behind Cambium's header text), paste back a same-row swatch sampled
-    # before redaction, so the texture isn't left as a flat patch.
+    # before redaction (feathered at the edges so it blends in), so the
+    # texture isn't left as a flat patch.
     for rect, style in zip(redact_rects, styles):
-        patch = style.get("bg_patch")
-        if patch is not None:
+        patch_png = style.get("bg_patch")
+        if patch_png is not None:
             try:
-                page.insert_image(rect, pixmap=patch)
+                page.insert_image(rect, stream=patch_png)
             except Exception:
                 pass
 
