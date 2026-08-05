@@ -40,6 +40,23 @@ You don't need to edit the code. On Streamlit Community Cloud:
 
 If no `APP_PASSWORD` secret is set, it falls back to `Super.Easy`.
 
+## Files in this folder
+
+```
+coa_app/
+├── app.py
+├── requirements.txt
+├── assets/
+│   └── logo.png        <- Super Organics logo shown next to the title
+└── README.md
+```
+
+When uploading to GitHub, make sure to also create the `assets` folder and
+upload `logo.png` inside it (drag-and-drop the whole folder, or use "Add
+file → Upload files" and drop `logo.png` into an `assets` folder you create
+in the repo). If the logo file is missing, the app still works — it just
+shows the title without a logo.
+
 ## Setup
 
 ```bash
@@ -51,13 +68,14 @@ This opens the app in your browser (usually `http://localhost:8501`).
 
 ## Usage
 
-1. Upload one or more PDFs.
-2. Fill in whichever fields you need to change — **everything is optional**.
-   You can fill just one field (e.g. only Custom Field 1) and leave the
-   rest blank; only what you fill in gets touched.
-3. Click **Apply Changes**.
-4. Download the updated PDF(s) — individually, or all at once as a ZIP if
-   you uploaded more than one.
+1. Fill in whichever fields you need to change — **everything is optional**.
+   Client Name and Attention sit side by side; Address Line 1 / Line 2
+   underneath.
+2. Fill in Custom Fields if needed (see below).
+3. Upload one or more PDFs.
+4. Click **Apply Changes**.
+5. You'll see a count like "4 changes applied" and a single **Download all
+   as ZIP** button with every updated PDF inside.
 
 ### Built-in fields
 Client Name, Attention, Address Line 1 / Line 2 — matched against each

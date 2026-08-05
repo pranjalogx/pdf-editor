@@ -14,14 +14,15 @@ Run locally:
     streamlit run app.py
 """
 
+import base64
 import io
+import os
 import zipfile
 
 import fitz  # PyMuPDF
 import streamlit as st
 
-st.set_page_config(page_title="COA Field Editor", layout="centered")
-st.title("📄 COA Customer Info Editor")
+st.set_page_config(page_title="Super Organics - PDF Editor", layout="centered")
 
 # ---------------------------------------------------------------------------
 # Password protection
@@ -61,11 +62,41 @@ def check_password():
 if not check_password():
     st.stop()
 
-st.caption(
-    "Upload one or more Certificate of Analysis PDFs (Cora Science or "
-    "Cambium Analytica), enter the new Client / Attention / Address, and "
-    "download the updated PDFs. Each file's lab template is auto-detected."
+# ---------------------------------------------------------------------------
+# Header: logo + title (mixed-font, matches the Super Organics brand look)
+# ---------------------------------------------------------------------------
+
+_LOGO_PATH = os.path.join(os.path.dirname(__file__), "assets", "logo.png")
+
+
+def _logo_data_uri(path):
+    try:
+        with open(path, "rb") as f:
+            encoded = base64.b64encode(f.read()).decode()
+        return f"data:image/png;base64,{encoded}"
+    except FileNotFoundError:
+        return None
+
+
+_logo_uri = _logo_data_uri(_LOGO_PATH)
+_logo_html = f'<img src="{_logo_uri}" alt="Super Organics logo" style="height:36px;" />' if _logo_uri else ""
+
+st.markdown(
+    f"""
+    <style>
+    @import url('https://fonts.googleapis.com/css2?family=Special+Elite&display=swap');
+    .app-header {{ display:flex; align-items:center; gap:14px; margin-bottom:0.25rem; }}
+    .app-header-title {{ font-size:28px; font-weight:600; line-height:1.2; }}
+    .app-header-title .pdf-editor {{ font-family:'Special Elite', monospace; font-weight:400; }}
+    </style>
+    <div class="app-header">
+        {_logo_html}
+        <span class="app-header-title">Super Organics - <span class="pdf-editor">PDF Editor</span></span>
+    </div>
+    """,
+    unsafe_allow_html=True,
 )
+
 
 # ---------------------------------------------------------------------------
 # Lab template configuration
@@ -394,22 +425,22 @@ def edit_coa_pdf(
 # Streamlit UI
 # ---------------------------------------------------------------------------
 
-uploaded_files = st.file_uploader(
-    "Upload PDF(s)", type=["pdf"], accept_multiple_files=True
-)
-
-st.subheader("New field values (all optional)")
 st.caption(
     "Fill in only what you need to change. Fields that don't exist on a "
     "given lab's template (e.g. Attention/Address on Cambium reports) are "
     "automatically skipped for that file."
 )
-new_client = st.text_input("Client Name")
-new_attention = st.text_input("Attention")
-col1, col2 = st.columns(2)
-with col1:
+
+row1a, row1b = st.columns(2)
+with row1a:
+    new_client = st.text_input("Client Name")
+with row1b:
+    new_attention = st.text_input("Attention")
+
+row2a, row2b = st.columns(2)
+with row2a:
     new_address1 = st.text_input("Address Line 1")
-with col2:
+with row2b:
     new_address2 = st.text_input("Address Line 2")
 
 st.subheader("Custom fields (optional)")
@@ -428,6 +459,10 @@ for i in (1, 2):
     with c2:
         val = st.text_input(f"Custom Field {i} — new value", key=f"custom_value_{i}")
     custom_field_inputs.append((lbl.strip(), val.strip()))
+
+uploaded_files = st.file_uploader(
+    "Upload PDF(s)", type=["pdf"], accept_multiple_files=True
+)
 
 apply_clicked = st.button("Apply Changes", type="primary", disabled=not uploaded_files)
 
@@ -449,7 +484,8 @@ if apply_clicked:
     if not any_field_provided:
         st.info("No fields were entered, so nothing was changed. Fill in at least one field above.")
     else:
-        edited_files = []  # list of (filename, bytes)
+        edited_files = []       # list of (filename, bytes)
+        total_changes = 0       # total successful field replacements, across all files
 
         for uf in uploaded_files:
             pdf_bytes = uf.read()
@@ -465,6 +501,8 @@ if apply_clicked:
             except Exception as e:
                 st.error(f"❌ Failed to process **{uf.name}**: {e}")
                 continue
+
+            total_changes += sum(1 for ok in results.values() if ok)
 
             missed = [field for field, ok in results.items() if not ok]
             if missed:
@@ -483,31 +521,23 @@ if apply_clicked:
             st.success(f"✅ Processed **{uf.name}**  ·  detected template: {template_note}")
 
         if edited_files:
-            st.divider()
-            st.subheader("Download")
-
-            if len(edited_files) == 1:
-                name, data = edited_files[0]
-                st.download_button(
-                    "⬇️ Download updated PDF", data=data, file_name=name, mime="application/pdf"
-                )
-            else:
-                # Individual buttons
+            # Build the ZIP now and stash it in session_state — download
+            # buttons trigger a rerun, and without this the results would
+            # vanish the instant the button is clicked.
+            zip_buf = io.BytesIO()
+            with zipfile.ZipFile(zip_buf, "w") as zf:
                 for name, data in edited_files:
-                    st.download_button(
-                        f"⬇️ {name}", data=data, file_name=name, mime="application/pdf", key=name
-                    )
+                    zf.writestr(name, data)
+            st.session_state["zip_bytes"] = zip_buf.getvalue()
+            st.session_state["total_changes"] = total_changes
 
-                # Also offer a single ZIP of everything
-                zip_buf = io.BytesIO()
-                with zipfile.ZipFile(zip_buf, "w") as zf:
-                    for name, data in edited_files:
-                        zf.writestr(name, data)
-                zip_buf.seek(0)
-                st.download_button(
-                    "⬇️ Download all as ZIP",
-                    data=zip_buf.getvalue(),
-                    file_name="updated_coas.zip",
-                    mime="application/zip",
-                )
-
+if st.session_state.get("zip_bytes"):
+    st.divider()
+    n = st.session_state["total_changes"]
+    st.success(f"✅ {n} change{'s' if n != 1 else ''} applied")
+    st.download_button(
+        "⬇️ Download all as ZIP",
+        data=st.session_state["zip_bytes"],
+        file_name="updated_coas.zip",
+        mime="application/zip",
+    )
