@@ -578,9 +578,7 @@ def edit_coa_pdf(
 # ---------------------------------------------------------------------------
 
 st.caption(
-    "Fill in only what you need to change. Fields that don't exist on a "
-    "given lab's template (e.g. Attention/Address on Cambium reports) are "
-    "automatically skipped for that file."
+    "Fill in only what you need to change."
 )
 
 row1a, row1b = st.columns(2)
@@ -597,11 +595,7 @@ with row2b:
 
 with st.expander("Custom fields (optional)", expanded=False):
     st.caption(
-        "Type the exact label text as it appears in the PDF (e.g. 'Name:'), "
-        "and the new value to put in its place. Searches every page and works "
-        "on any template — handy for one-off fields the options above don't "
-        "cover, like the 'Name:' field in a Cora Science Sample Information "
-        "block."
+        "Type the exact label text as it appears in the PDF (e.g. 'Name:')"
     )
     custom_field_inputs = []
     for i in (1, 2):
