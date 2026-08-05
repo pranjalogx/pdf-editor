@@ -64,9 +64,9 @@ def render_login_brand():
         f"""
         <div style="display:flex; flex-direction:column; align-items:center;
                     text-align:center; padding:1.5rem 0 0.5rem;">
-            {_logo_img_html(90)}
+            {_logo_img_html(130)}
             <p style="font-family:'Special Elite', monospace; font-size:20px;
-                      color:var(--text-secondary, #666); margin:12px 0 0;">PDF Editor</p>
+                      color:var(--text-secondary, #666); margin:14px 0 0;">PDF Editor</p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -74,13 +74,14 @@ def render_login_brand():
 
 
 def render_main_header():
-    """Smaller, left-aligned logo + 'PDF Editor' — shown atop the main app."""
+    """Larger, centered logo + 'PDF Editor' — shown atop the main app."""
     st.markdown(
         f"""
-        <div style="display:flex; flex-direction:column; align-items:flex-start; margin-bottom:1rem;">
-            {_logo_img_html(48)}
-            <p style="font-family:'Special Elite', monospace; font-size:16px;
-                      color:var(--text-secondary, #666); margin:6px 0 0;">PDF Editor</p>
+        <div style="display:flex; flex-direction:column; align-items:center;
+                    text-align:center; margin-bottom:1rem;">
+            {_logo_img_html(100)}
+            <p style="font-family:'Special Elite', monospace; font-size:17px;
+                      color:var(--text-secondary, #666); margin:10px 0 0;">PDF Editor</p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -594,22 +595,22 @@ with row2a:
 with row2b:
     new_address2 = st.text_input("Address Line 2")
 
-st.subheader("Custom fields (optional)")
-st.caption(
-    "Type the exact label text as it appears in the PDF (e.g. 'Name:'), "
-    "and the new value to put in its place. Searches every page and works "
-    "on any template — handy for one-off fields the options above don't "
-    "cover, like the 'Name:' field in a Cora Science Sample Information "
-    "block."
-)
-custom_field_inputs = []
-for i in (1, 2):
-    c1, c2 = st.columns(2)
-    with c1:
-        lbl = st.text_input(f"Custom Field {i} — label to find", key=f"custom_label_{i}")
-    with c2:
-        val = st.text_input(f"Custom Field {i} — new value", key=f"custom_value_{i}")
-    custom_field_inputs.append((lbl.strip(), val.strip()))
+with st.expander("Custom fields (optional)", expanded=False):
+    st.caption(
+        "Type the exact label text as it appears in the PDF (e.g. 'Name:'), "
+        "and the new value to put in its place. Searches every page and works "
+        "on any template — handy for one-off fields the options above don't "
+        "cover, like the 'Name:' field in a Cora Science Sample Information "
+        "block."
+    )
+    custom_field_inputs = []
+    for i in (1, 2):
+        c1, c2 = st.columns(2)
+        with c1:
+            lbl = st.text_input(f"Custom Field {i} — label to find", key=f"custom_label_{i}")
+        with c2:
+            val = st.text_input(f"Custom Field {i} — new value", key=f"custom_value_{i}")
+        custom_field_inputs.append((lbl.strip(), val.strip()))
 
 uploaded_files = st.file_uploader(
     "Upload PDF(s)", type=["pdf"], accept_multiple_files=True

@@ -25,8 +25,13 @@ later) — and lets you download the edited file(s).
   right the vast majority of the time.
 - **Dedicated login screen.** A centered logo + "PDF Editor" appear above
   the password field before anything else in the app is shown; the same
-  branding (smaller, left-aligned) appears atop the main app after
-  logging in.
+  branding (centered, larger) appears atop the main app after logging in.
+- **Green accent color.** Streamlit's default accent is red — buttons,
+  focused input borders, etc. This is now a green sampled from the logo
+  (set in `.streamlit/config.toml`), so it matches the brand instead.
+- **Custom fields are now collapsible.** "Custom fields (optional)" is a
+  collapsed section by default (click to expand) instead of always-visible
+  fields, and no longer shows Streamlit's automatic anchor-link icon.
 
 ## How it works
 
@@ -69,15 +74,20 @@ If no `APP_PASSWORD` secret is set, it falls back to `Super.Easy`.
 coa_app/
 ├── app.py
 ├── requirements.txt
+├── .streamlit/
+│   └── config.toml     <- theme color (green accent instead of Streamlit's default red)
 ├── assets/
 │   └── logo.png        <- Super Organics logo shown next to the title
 └── README.md
 ```
 
-When uploading to GitHub, make sure to also create the `assets` folder and
-upload `logo.png` inside it (drag-and-drop the whole folder, or use "Add
-file → Upload files" and drop `logo.png` into an `assets` folder you create
-in the repo). If the logo file is missing, the app still works — it just
+When uploading to GitHub, make sure to also create the `.streamlit` and
+`assets` folders and upload their files inside them (drag-and-drop the
+whole folder, or use "Add file → Upload files" and type the folder name
+into the path box, e.g. `.streamlit/config.toml`). Folder names are
+case-sensitive on GitHub/Streamlit Cloud — `.streamlit` and `assets` must
+be lowercase exactly as shown. If either file is missing, the app still
+works — it just falls back to Streamlit's default red accent color, and/or
 shows the title without a logo.
 
 ## Setup
