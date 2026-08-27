@@ -32,6 +32,19 @@ later) — and lets you download the edited file(s).
 - **Custom fields are now collapsible.** "Custom fields (optional)" is a
   collapsed section by default (click to expand) instead of always-visible
   fields, and no longer shows Streamlit's automatic anchor-link icon.
+- **Font glyph coverage is now verified before reusing a font.** Some PDFs
+  embed a font that's subsetted down to only the characters the original
+  page happened to use — e.g. if the original text never used a capital
+  "K", that font file has no "K" glyph at all. Reusing it for new text
+  needing that letter silently dropped it. The app now checks that a
+  candidate font actually covers every character in the new text before
+  reusing it, falling back to a safe substitute otherwise.
+- **Custom fields can now be limited to specific pages.** If a label (e.g.
+  "Name:") appears more than once in a document for different things (a
+  Sample Information field vs. an unrelated Authorization/signature field),
+  each custom field now has an optional **Pages** box — e.g. `1,3,5`,
+  `1-4`, or `odd`/`even` — so it only touches the occurrences you mean.
+  Leave it blank to search the whole document as before.
 
 ## How it works
 
@@ -118,7 +131,12 @@ template's known layout (see the table below).
 Two extra slots where you type the **exact label text** as it appears in
 the PDF (e.g. `Name:`) and the new value to replace it with. Unlike the
 built-in fields, custom fields:
-- search **every page** of the PDF, not just page 1
+- search **every page** of the PDF by default, not just page 1
+- can be limited to specific pages via the **Pages** box — e.g. `1,3,5`,
+  `1-4`, or `odd`/`even` — useful when the same label appears more than
+  once for different things (e.g. a Sample Information "Name:" field vs.
+  an unrelated Authorization/signature "Name:" field). Leave Pages blank
+  to search the whole document.
 - aren't restricted to a specific column, so they can match a label
   anywhere on the page
 - only support a single-line value (not a 2-line field like Address)

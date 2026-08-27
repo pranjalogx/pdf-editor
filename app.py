@@ -260,15 +260,41 @@ def _normalize_font_name(name):
     return _SUBSET_PREFIX_RE.sub("", name).strip().lower()
 
 
-def _get_embedded_font_buffer(doc, page, font_name):
+def _font_covers_text(fontbuffer, text):
+    """
+    Check whether every non-space character in `text` actually has a glyph
+    in this font file. Reused embedded fonts are often subsetted down to
+    only the characters the ORIGINAL page happened to use — e.g. if the
+    original text never used a capital "K", the font file literally has no
+    "K" glyph, and silently drops it if we reuse that font for new text
+    that needs one. Returns True only if every character is covered.
+    """
+    try:
+        from fontTools.ttLib import TTFont
+
+        tt = TTFont(io.BytesIO(fontbuffer), lazy=True, fontNumber=0)
+        cmap = tt.getBestCmap()
+        if not cmap:
+            return False
+        return all(ord(ch) in cmap for ch in text if not ch.isspace())
+    except Exception:
+        # If we can't verify coverage, don't risk using a possibly-broken
+        # font — treat it as unsupported so the caller falls back safely.
+        return False
+
+
+def _get_embedded_font_buffer(doc, page, font_name, required_text):
     """
     Try to pull the exact embedded font file used for `font_name` on this
     page, so the replacement text can reuse the identical font rather than
     a lookalike substitute. Matching is done loosely (ignoring subset
     prefixes and case, and falling back to a partial match) since PyMuPDF
     doesn't always report font names identically between get_text('dict')
-    spans and get_fonts(). Returns (fontbuffer, ext) or (None, None) if no
-    usable embedded font file could be found.
+    spans and get_fonts(). Crucially, a candidate is only used if it
+    actually contains a glyph for every character in `required_text` —
+    otherwise reusing a subsetted font could silently drop letters it
+    never happened to need originally. Returns (fontbuffer, ext) or
+    (None, None) if no usable, fully-covering embedded font was found.
     """
     target = _normalize_font_name(font_name)
     if not target:
@@ -293,7 +319,7 @@ def _get_embedded_font_buffer(doc, page, font_name):
             extracted = doc.extract_font(xref)
             fontbuffer = extracted[3] if len(extracted) > 3 else None
             extracted_ext = extracted[1] if len(extracted) > 1 else None
-            if fontbuffer:
+            if fontbuffer and _font_covers_text(fontbuffer, required_text):
                 return fontbuffer, extracted_ext
         except Exception:
             continue
@@ -482,7 +508,7 @@ def replace_labeled_field(page, label, new_lines, right_boundary_fraction, fallb
         flags = style.get("flags", 0)
 
         use_font = None
-        fontbuffer, _ext = _get_embedded_font_buffer(page.parent, page, orig_font_name)
+        fontbuffer, _ext = _get_embedded_font_buffer(page.parent, page, orig_font_name, text)
         if fontbuffer:
             # Reuse the exact original embedded font
             alias = "".join(ch for ch in orig_font_name if ch.isalnum()) or "origfont"
@@ -502,15 +528,65 @@ def replace_labeled_field(page, label, new_lines, right_boundary_fraction, fallb
     return True
 
 
-def replace_labeled_field_all_pages(doc, label, new_lines, right_boundary_fraction, fallback_bg):
+def _parse_page_spec(spec, num_pages):
     """
-    Scan every page of the document for `label`, and apply the replacement
-    on EVERY page where it's found — e.g. the same Client/Attention/Address
-    block repeated on page 1 and page 3 of some reports. Returns True if
-    found and replaced on at least one page.
+    Parse a user-provided page filter for a custom field — e.g. '1,3,5',
+    '1-4', 'odd', 'even', or blank (all pages) — into a set of 0-indexed
+    page numbers. This exists so a custom field aimed at one recurring
+    section (e.g. 'Name:' in Sample Information, appearing on pages
+    1, 3, 5 of a merged PDF) doesn't also match an unrelated field that
+    happens to share the same label elsewhere (e.g. 'Name:' in an
+    Authorization/signature block on pages 2, 4, 6). Invalid or
+    out-of-range entries are ignored rather than raising.
+    """
+    spec = (spec or "").strip().lower()
+    if not spec:
+        return set(range(num_pages))
+    if spec == "odd":
+        return {i for i in range(num_pages) if (i + 1) % 2 == 1}
+    if spec == "even":
+        return {i for i in range(num_pages) if (i + 1) % 2 == 0}
+
+    pages = set()
+    for part in spec.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            bounds = part.split("-", 1)
+            try:
+                start, end = int(bounds[0]), int(bounds[1])
+            except ValueError:
+                continue
+            for p in range(start, end + 1):
+                if 1 <= p <= num_pages:
+                    pages.add(p - 1)
+        else:
+            try:
+                p = int(part)
+            except ValueError:
+                continue
+            if 1 <= p <= num_pages:
+                pages.add(p - 1)
+    return pages
+
+
+def replace_labeled_field_all_pages(
+    doc, label, new_lines, right_boundary_fraction, fallback_bg, page_indices=None
+):
+    """
+    Scan pages of the document for `label`, and apply the replacement on
+    every qualifying page where it's found — e.g. the same
+    Client/Attention/Address block repeated on page 1 and page 3 of some
+    reports. `page_indices`, if given, restricts the search to just those
+    0-indexed pages (used by custom fields to avoid matching an unrelated
+    same-named field elsewhere in the document); None means every page.
+    Returns True if found and replaced on at least one qualifying page.
     """
     found_any = False
-    for page in doc:
+    for i, page in enumerate(doc):
+        if page_indices is not None and i not in page_indices:
+            continue
         found = replace_labeled_field(
             page, label, new_lines, right_boundary_fraction, fallback_bg
         )
@@ -522,8 +598,10 @@ def edit_coa_pdf(
     pdf_bytes, client_name, attention, address_line1, address_line2, custom_fields
 ):
     """Apply field replacements across every page of the PDF. `custom_fields`
-    is a list of (label, value) tuples, both already validated as non-empty.
-    Returns (new_pdf_bytes, results_dict, template_key, template_display_name)."""
+    is a list of (label, value, pages_spec) tuples — label/value already
+    validated as non-empty; pages_spec is a raw string like '1,3,5' or ''
+    for all pages. Returns (new_pdf_bytes, results_dict, template_key,
+    template_display_name)."""
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
 
     # Template is identified from page 1's text (footer/branding text is
@@ -557,16 +635,24 @@ def edit_coa_pdf(
         )
 
     # Custom fields: user-defined label/value pairs, single line, searched
-    # (and replaced on) every page — not restricted to this template's known
-    # column layout, since these can point at any field on any lab's PDF
-    # (e.g. "Name:" in the Sample Information block). Still uses THIS
-    # template's own detected background color as a fallback (not a
-    # hardcoded white), so a custom field pointed at a field that happens
-    # to sit on a colored banner (e.g. "Client:" on Cambium) doesn't leave
-    # a wrong-colored patch.
-    for label, value in custom_fields:
+    # (and replaced on) qualifying pages — not restricted to this
+    # template's known column layout, since these can point at any field
+    # on any lab's PDF (e.g. "Name:" in the Sample Information block).
+    # Still uses THIS template's own detected background color as a
+    # fallback (not a hardcoded white), so a custom field pointed at a
+    # field that happens to sit on a colored banner (e.g. "Client:" on
+    # Cambium) doesn't leave a wrong-colored patch. An optional page
+    # filter avoids matching an unrelated same-named field elsewhere
+    # (e.g. a signature "Name:" in an Authorization block).
+    for label, value, pages_spec in custom_fields:
+        page_indices = _parse_page_spec(pages_spec, len(doc))
         results[f'Custom "{label}"'] = replace_labeled_field_all_pages(
-            doc, label, [value], right_boundary_fraction=1.0, fallback_bg=fallback_bg
+            doc,
+            label,
+            [value],
+            right_boundary_fraction=1.0,
+            fallback_bg=fallback_bg,
+            page_indices=page_indices,
         )
 
     out = io.BytesIO()
@@ -582,7 +668,9 @@ def edit_coa_pdf(
 # ---------------------------------------------------------------------------
 
 st.caption(
-    "Fill in only what you need to change."
+    "Fill in only what you need to change. Fields that don't exist on a "
+    "given lab's template (e.g. Attention/Address on Cambium reports) are "
+    "automatically skipped for that file."
 )
 
 row1a, row1b = st.columns(2)
@@ -599,16 +687,27 @@ with row2b:
 
 with st.expander("Custom fields (optional)", expanded=False):
     st.caption(
-        "Type the exact label text as it appears in the PDF (e.g. 'Name:')"
+        "Type the exact label text as it appears in the PDF (e.g. 'Name:'), "
+        "and the new value to put in its place. Works on any template — "
+        "handy for one-off fields the options above don't cover, like the "
+        "'Name:' field in a Cora Science Sample Information block. If that "
+        "label also appears elsewhere for something else (e.g. a signature "
+        "'Name:' field), use Pages to target just the ones you mean — "
+        "e.g. '1,3,5', a range like '1-4', or 'odd'/'even'. Leave Pages "
+        "blank to search the whole document."
     )
     custom_field_inputs = []
     for i in (1, 2):
-        c1, c2 = st.columns(2)
+        c1, c2, c3 = st.columns([2, 2, 1])
         with c1:
             lbl = st.text_input(f"Custom Field {i} — label to find", key=f"custom_label_{i}")
         with c2:
             val = st.text_input(f"Custom Field {i} — new value", key=f"custom_value_{i}")
-        custom_field_inputs.append((lbl.strip(), val.strip()))
+        with c3:
+            pages = st.text_input(
+                f"Pages", key=f"custom_pages_{i}", placeholder="all"
+            )
+        custom_field_inputs.append((lbl.strip(), val.strip(), pages.strip()))
 
 uploaded_files = st.file_uploader(
     "Upload PDF(s)", type=["pdf"], accept_multiple_files=True
@@ -619,9 +718,9 @@ apply_clicked = st.button("Apply Changes", type="primary", disabled=not uploaded
 if apply_clicked:
     # Validate custom fields: both label and value must be filled to use one.
     valid_custom_fields = []
-    for i, (lbl, val) in enumerate(custom_field_inputs, start=1):
+    for i, (lbl, val, pages) in enumerate(custom_field_inputs, start=1):
         if lbl and val:
-            valid_custom_fields.append((lbl, val))
+            valid_custom_fields.append((lbl, val, pages))
         elif lbl or val:
             st.warning(
                 f"⚠️ Custom Field {i} has only a label or only a value filled "
