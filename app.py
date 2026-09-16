@@ -364,6 +364,40 @@ def _detect_background_fill(page, rect, fallback):
     return best_fill if best_fill is not None else fallback
 
 
+# A sampled area whose pixels vary less than this (0-255 scale, per-channel
+# standard deviation) is treated as a flat color rather than a texture.
+FLAT_BACKGROUND_STD_THRESHOLD = 2.0
+
+
+def _measure_pixmap_flatness(pix, threshold=FLAT_BACKGROUND_STD_THRESHOLD):
+    """
+    Decide whether a sampled area is a flat color rather than a pattern,
+    and if flat, report its exact average color.
+
+    A flat area needs no image patch — a flat fill reproduces it exactly —
+    and pasting an image over it can only introduce visible seams. Using
+    the measured average color (rather than the template's assumed color)
+    makes that fill an exact match even when the two differ slightly.
+
+    Returns (is_flat, rgb_tuple_or_None) with rgb components in 0-1 range.
+    On failure returns (True, None), erring toward the safer no-patch path.
+    """
+    try:
+        import numpy as np
+        from PIL import Image
+
+        img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+        arr = np.asarray(img, dtype=np.float32).reshape(-1, 3)
+        # Per-channel spread across the sampled area; a pattern shows up as
+        # meaningful variation in at least one channel.
+        if float(arr.std(axis=0).max()) >= threshold:
+            return False, None
+        mean = arr.mean(axis=0) / 255.0
+        return True, (float(mean[0]), float(mean[1]), float(mean[2]))
+    except Exception:
+        return True, None
+
+
 def _capture_background_patch(page, rect, page_width, page_height, zoom=4, feather_px=6):
     """
     Some templates (e.g. Cambium's header) have a decorative pattern behind
@@ -375,9 +409,17 @@ def _capture_background_patch(page, rect, page_width, page_height, zoom=4, feath
     feathered (faded via alpha) so it blends into the surrounding fill
     gradually rather than leaving a hard rectangular seam.
 
-    Returns PNG bytes (RGBA, feathered edges), or None if no safe/clear
-    spot could be found nearby (in which case the caller just keeps the
-    flat background color, unchanged from before).
+    Crucially, a patch is only returned for a genuinely TEXTURED background.
+    On a flat background (e.g. a plain white Cora Science page) the flat
+    redaction fill is already a perfect match, so pasting an image there
+    would only add faint grey edges where the pasted image meets the page.
+    In that case this returns None and the caller relies on the flat fill.
+
+    Returns (patch_png_or_None, flat_rgb_or_None):
+      - textured area  -> (png bytes, None)
+      - flat area      -> (None, exact sampled colour) so the caller can
+                          fill with a perfect match instead of a guess
+      - nothing usable -> (None, None), caller keeps its own fallback
     """
     gap = 25
     w, h = rect.width, rect.height
@@ -395,11 +437,16 @@ def _capture_background_patch(page, rect, page_width, page_height, zoom=4, feath
             if page.get_text("words", clip=cand):
                 continue  # not clear of other text — skip this spot
             pix = page.get_pixmap(clip=cand, matrix=fitz.Matrix(zoom, zoom))
-            return _feather_pixmap(pix, feather_px=feather_px)
+            is_flat, flat_rgb = _measure_pixmap_flatness(pix)
+            if is_flat:
+                # Flat background: a flat fill is already seamless, so an
+                # image patch here would only create edges.
+                return None, flat_rgb
+            return _feather_pixmap(pix, feather_px=feather_px), None
         except Exception:
             continue
 
-    return None
+    return None, None
 
 
 def _feather_pixmap(pix, feather_px=6):
@@ -471,7 +518,15 @@ def replace_labeled_field(page, label, new_lines, right_boundary_fraction, fallb
         # redacting, since redaction removes the underlying text entirely.
         style = _capture_span_style(page, rect) or {}
         style["bg"] = _detect_background_fill(page, rect, fallback_bg)
-        style["bg_patch"] = _capture_background_patch(page, rect, page_width, page_height)
+        patch_png, flat_rgb = _capture_background_patch(
+            page, rect, page_width, page_height
+        )
+        style["bg_patch"] = patch_png
+        if flat_rgb is not None:
+            # The area really is flat: use the colour measured from the page
+            # itself, which matches exactly even if the template's assumed
+            # colour is slightly off.
+            style["bg"] = flat_rgb
         redact_rects.append(rect)
         styles.append(style)
 
