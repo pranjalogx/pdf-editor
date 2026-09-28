@@ -137,8 +137,9 @@ render_main_header()
 # ---------------------------------------------------------------------------
 # Add a new lab by adding an entry here: how to recognize it (a snippet of
 # plain text that's reliably present, e.g. from a footer disclaimer), which
-# fields it actually has, and what to use as the background color if the
-# app can't auto-detect a fill behind the text (see _detect_background_fill).
+# fields it actually has, and how far right its Customer Info column runs.
+# No background colour is needed: only the old text is removed, so whatever
+# the lab drew behind it is left untouched (see _remove_text_only).
 
 TEMPLATES = {
     "cora_science": {
@@ -149,7 +150,6 @@ TEMPLATES = {
             "Attention": {"label": "Attention:", "lines": 1},
             "Address": {"label": "Address:", "lines": 2},
         },
-        "fallback_bg": (1, 1, 1),          # white page background
         "right_boundary_fraction": 0.5,    # Customer Info column ends ~mid-page
     },
     "cambium": {
@@ -161,7 +161,6 @@ TEMPLATES = {
             # left out so they're never attempted even if the user fills
             # those boxes in for a batch that mixes labs.
         },
-        "fallback_bg": (0.298, 0.2235, 0.3098),  # dark purple header band
         "right_boundary_fraction": 0.5,
     },
 }
@@ -174,7 +173,6 @@ GENERIC_TEMPLATE = {
         "Attention": {"label": "Attention:", "lines": 1},
         "Address": {"label": "Address:", "lines": 2},
     },
-    "fallback_bg": (1, 1, 1),
     "right_boundary_fraction": 0.5,
 }
 
@@ -294,25 +292,36 @@ def _get_embedded_font_buffer(doc, page, font_name, required_text):
     actually contains a glyph for every character in `required_text` —
     otherwise reusing a subsetted font could silently drop letters it
     never happened to need originally. Returns (fontbuffer, ext) or
-    (None, None) if no usable, fully-covering embedded font was found.
+    Returns (fontbuffer, ext, xref), or (None, None, None) if no usable,
+    fully-covering embedded font was found.
     """
     target = _normalize_font_name(font_name)
     if not target:
-        return None, None
+        return None, None, None
 
     exact_matches = []
     partial_matches = []
+    seen = set()
 
-    for f in page.get_fonts(full=True):
-        xref, ext, ftype, base_name, ref_name, encoding = f[:6]
-        if ext == "n/a":
-            continue  # not actually embedded — nothing to extract
-        norm_base = _normalize_font_name(base_name)
-        norm_ref = _normalize_font_name(ref_name)
-        if target == norm_base or target == norm_ref:
-            exact_matches.append(xref)
-        elif target in norm_base or norm_base in target:
-            partial_matches.append(xref)
+    # Look at this page's fonts first, then every other page's. Each page
+    # of a PDF can carry its own subset of the same font, containing only
+    # the letters that page happened to use — so the copy on (say) page 4
+    # may lack a "W" that the copy on page 1 has. Searching the whole
+    # document finds a copy that covers the new text, instead of falling
+    # back to Helvetica on some pages and not others.
+    other_pages = [p for p in doc if p.number != page.number]
+    for pg in [page] + other_pages:
+        for f in pg.get_fonts(full=True):
+            xref, ext, ftype, base_name, ref_name, encoding = f[:6]
+            if ext == "n/a" or xref in seen:
+                continue  # not embedded, or already considered
+            seen.add(xref)
+            norm_base = _normalize_font_name(base_name)
+            norm_ref = _normalize_font_name(ref_name)
+            if target == norm_base or target == norm_ref:
+                exact_matches.append(xref)
+            elif target in norm_base or norm_base in target:
+                partial_matches.append(xref)
 
     for xref in exact_matches + partial_matches:
         try:
@@ -320,11 +329,11 @@ def _get_embedded_font_buffer(doc, page, font_name, required_text):
             fontbuffer = extracted[3] if len(extracted) > 3 else None
             extracted_ext = extracted[1] if len(extracted) > 1 else None
             if fontbuffer and _font_covers_text(fontbuffer, required_text):
-                return fontbuffer, extracted_ext
+                return fontbuffer, extracted_ext, xref
         except Exception:
             continue
 
-    return None, None
+    return None, None, None
 
 
 def _resolve_fallback_font(flags):
@@ -333,154 +342,35 @@ def _resolve_fallback_font(flags):
     return _HELV_VARIANTS[(is_bold, is_italic)]
 
 
-def _detect_background_fill(page, rect, fallback):
+def _remove_text_only(page, rects):
     """
-    Find the smallest filled drawing (rectangle/path) that contains `rect`,
-    and return its fill color — so redacting text sitting on a colored
-    banner (e.g. Cambium's dark purple header) restores that color instead
-    of leaving a white patch. Falls back to `fallback` if nothing is found.
+    Remove the old value text inside each rect WITHOUT painting anything
+    over it. The redaction has no fill colour, and images / vector graphics
+    underneath are explicitly left untouched, so whatever sits behind the
+    text (plain white on Cora Science, the patterned purple banner on
+    Cambium, ...) stays exactly as the lab drew it. Only the glyphs go.
+
+    Earlier versions painted a fill colour and pasted a sampled background
+    image over each field. PDF viewers (Chrome, Preview, Acrobat) draw the
+    edges of those pasted images slightly differently from the page around
+    them, which showed up as a faint outline/box around every edited field.
+    Not painting anything at all removes that problem at the source.
     """
-    try:
-        drawings = page.get_drawings()
-    except Exception:
-        drawings = []
-
-    cx = (rect.x0 + rect.x1) / 2
-    cy = (rect.y0 + rect.y1) / 2
-
-    best_fill, best_area = None, None
-    for d in drawings:
-        fill = d.get("fill")
-        if not fill:
-            continue
-        r = d.get("rect")
-        if r is None:
-            continue
-        if r.x0 <= cx <= r.x1 and r.y0 <= cy <= r.y1:
-            area = abs(r.width * r.height)
-            if best_area is None or area < best_area:
-                best_area, best_fill = area, fill
-
-    return best_fill if best_fill is not None else fallback
+    for rect in rects:
+        page.add_redact_annot(rect, fill=False, cross_out=False)
+    page.apply_redactions(
+        images=fitz.PDF_REDACT_IMAGE_NONE,
+        graphics=fitz.PDF_REDACT_LINE_ART_NONE,
+        text=fitz.PDF_REDACT_TEXT_REMOVE,
+    )
 
 
-# A sampled area whose pixels vary less than this (0-255 scale, per-channel
-# standard deviation) is treated as a flat color rather than a texture.
-FLAT_BACKGROUND_STD_THRESHOLD = 2.0
-
-
-def _measure_pixmap_flatness(pix, threshold=FLAT_BACKGROUND_STD_THRESHOLD):
-    """
-    Decide whether a sampled area is a flat color rather than a pattern,
-    and if flat, report its exact average color.
-
-    A flat area needs no image patch — a flat fill reproduces it exactly —
-    and pasting an image over it can only introduce visible seams. Using
-    the measured average color (rather than the template's assumed color)
-    makes that fill an exact match even when the two differ slightly.
-
-    Returns (is_flat, rgb_tuple_or_None) with rgb components in 0-1 range.
-    On failure returns (True, None), erring toward the safer no-patch path.
-    """
-    try:
-        import numpy as np
-        from PIL import Image
-
-        img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-        arr = np.asarray(img, dtype=np.float32).reshape(-1, 3)
-        # Per-channel spread across the sampled area; a pattern shows up as
-        # meaningful variation in at least one channel.
-        if float(arr.std(axis=0).max()) >= threshold:
-            return False, None
-        mean = arr.mean(axis=0) / 255.0
-        return True, (float(mean[0]), float(mean[1]), float(mean[2]))
-    except Exception:
-        return True, None
-
-
-def _capture_background_patch(page, rect, page_width, page_height, zoom=4, feather_px=6):
-    """
-    Some templates (e.g. Cambium's header) have a decorative pattern behind
-    the text rather than a flat color, which a flat-color redaction would
-    otherwise erase, leaving a visible flat patch. This tries several
-    same-size spots near `rect` (right, left, below, above — whichever is
-    genuinely clear of other text/content) and samples whatever pattern is
-    there to use as a textured replacement. The sampled patch has its edges
-    feathered (faded via alpha) so it blends into the surrounding fill
-    gradually rather than leaving a hard rectangular seam.
-
-    Crucially, a patch is only returned for a genuinely TEXTURED background.
-    On a flat background (e.g. a plain white Cora Science page) the flat
-    redaction fill is already a perfect match, so pasting an image there
-    would only add faint grey edges where the pasted image meets the page.
-    In that case this returns None and the caller relies on the flat fill.
-
-    Returns (patch_png_or_None, flat_rgb_or_None):
-      - textured area  -> (png bytes, None)
-      - flat area      -> (None, exact sampled colour) so the caller can
-                          fill with a perfect match instead of a guess
-      - nothing usable -> (None, None), caller keeps its own fallback
-    """
-    gap = 25
-    w, h = rect.width, rect.height
-    candidates = [
-        fitz.Rect(rect.x1 + gap, rect.y0, rect.x1 + gap + w, rect.y1),   # right
-        fitz.Rect(rect.x0 - gap - w, rect.y0, rect.x0 - gap, rect.y1),   # left
-        fitz.Rect(rect.x0, rect.y1 + gap * 0.3, rect.x1, rect.y1 + gap * 0.3 + h),  # below
-        fitz.Rect(rect.x0, rect.y0 - gap * 0.3 - h, rect.x1, rect.y0 - gap * 0.3),  # above
-    ]
-
-    for cand in candidates:
-        if cand.x0 < 0 or cand.x1 > page_width or cand.y0 < 0 or cand.y1 > page_height:
-            continue
-        try:
-            if page.get_text("words", clip=cand):
-                continue  # not clear of other text — skip this spot
-            pix = page.get_pixmap(clip=cand, matrix=fitz.Matrix(zoom, zoom))
-            is_flat, flat_rgb = _measure_pixmap_flatness(pix)
-            if is_flat:
-                # Flat background: a flat fill is already seamless, so an
-                # image patch here would only create edges.
-                return None, flat_rgb
-            return _feather_pixmap(pix, feather_px=feather_px), None
-        except Exception:
-            continue
-
-    return None, None
-
-
-def _feather_pixmap(pix, feather_px=6):
-    """Convert a PyMuPDF Pixmap into feathered-edge PNG bytes (alpha fades
-    to 0 at the border), so pasting it back over a redacted area blends
-    smoothly instead of showing a hard rectangular edge."""
-    from PIL import Image
-    import numpy as np
-
-    img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-    arr = np.array(img).astype(np.float32)
-    h, w = arr.shape[:2]
-    f = max(1, min(feather_px, h // 2, w // 2))
-
-    alpha = np.full((h, w), 255.0, dtype=np.float32)
-    ramp = np.linspace(0, 255, f)
-    alpha[:f, :] = np.minimum(alpha[:f, :], ramp[:, None])
-    alpha[-f:, :] = np.minimum(alpha[-f:, :], ramp[::-1][:, None])
-    alpha[:, :f] = np.minimum(alpha[:, :f], ramp[None, :])
-    alpha[:, -f:] = np.minimum(alpha[:, -f:], ramp[::-1][None, :])
-
-    rgba = np.dstack([arr, alpha]).astype(np.uint8)
-    out_img = Image.fromarray(rgba, "RGBA")
-    buf = io.BytesIO()
-    out_img.save(buf, format="PNG")
-    return buf.getvalue()
-
-
-def replace_labeled_field(page, label, new_lines, right_boundary_fraction, fallback_bg):
+def replace_labeled_field(page, label, new_lines, right_boundary_fraction):
     """
     Find `label` (e.g. "Client:") on the page, redact whatever value text
     follows it (same line, plus additional wrapped lines if new_lines has
     more than one entry), and stamp in new_lines instead — reusing the
-    original font, size, color, and background fill.
+    original font, size and color, and leaving the background untouched.
 
     new_lines: list of strings. First entry replaces the same-line value.
                Additional entries replace subsequent line(s) below the label
@@ -492,9 +382,7 @@ def replace_labeled_field(page, label, new_lines, right_boundary_fraction, fallb
         return False
     label_rect = hits[0]
 
-    page_width = page.rect.width
-    page_height = page.rect.height
-    right_x = page_width * right_boundary_fraction
+    right_x = page.rect.width * right_boundary_fraction
     words = page.get_text("words")
 
     line_height = label_rect.height + 2  # approx spacing between lines
@@ -514,42 +402,17 @@ def replace_labeled_field(page, label, new_lines, right_boundary_fraction, fallb
             max(w[2] for w in found),
             max(w[3] for w in found),
         )
-        # Capture the original font/size/color/position/background BEFORE
+        # Capture the original font/size/color/position BEFORE
         # redacting, since redaction removes the underlying text entirely.
         style = _capture_span_style(page, rect) or {}
-        style["bg"] = _detect_background_fill(page, rect, fallback_bg)
-        patch_png, flat_rgb = _capture_background_patch(
-            page, rect, page_width, page_height
-        )
-        style["bg_patch"] = patch_png
-        if flat_rgb is not None:
-            # The area really is flat: use the colour measured from the page
-            # itself, which matches exactly even if the template's assumed
-            # colour is slightly off.
-            style["bg"] = flat_rgb
         redact_rects.append(rect)
         styles.append(style)
 
     if not redact_rects:
         return False
 
-    # Redact each region using ITS OWN detected background color (not a
-    # single hardcoded white), so colored banners stay intact.
-    for rect, style in zip(redact_rects, styles):
-        page.add_redact_annot(rect, fill=style.get("bg", fallback_bg))
-    page.apply_redactions()
-
-    # If the background isn't a flat color (e.g. a decorative pattern
-    # behind Cambium's header text), paste back a same-row swatch sampled
-    # before redaction (feathered at the edges so it blends in), so the
-    # texture isn't left as a flat patch.
-    for rect, style in zip(redact_rects, styles):
-        patch_png = style.get("bg_patch")
-        if patch_png is not None:
-            try:
-                page.insert_image(rect, stream=patch_png)
-            except Exception:
-                pass
+    # Remove only the old text; the background underneath is left as-is.
+    _remove_text_only(page, redact_rects)
 
     # Stamp in the new text, reusing the original font/size/color/position
     for rect, style, text in zip(redact_rects, styles, new_lines):
@@ -563,10 +426,17 @@ def replace_labeled_field(page, label, new_lines, right_boundary_fraction, fallb
         flags = style.get("flags", 0)
 
         use_font = None
-        fontbuffer, _ext = _get_embedded_font_buffer(page.parent, page, orig_font_name, text)
+        fontbuffer, _ext, font_xref = _get_embedded_font_buffer(
+            page.parent, page, orig_font_name, text
+        )
         if fontbuffer:
-            # Reuse the exact original embedded font
-            alias = "".join(ch for ch in orig_font_name if ch.isalnum()) or "origfont"
+            # Reuse the exact original embedded font. The alias includes the
+            # source font's xref: different pages carry different subsets of
+            # the same font, and if two of them were inserted on one page
+            # under the same name, the PDF would silently reuse the first
+            # one for both — dropping letters only the second one has.
+            base_alias = "".join(ch for ch in orig_font_name if ch.isalnum()) or "origfont"
+            alias = f"{base_alias}{font_xref}"
             try:
                 page.insert_font(fontname=alias, fontbuffer=fontbuffer)
                 use_font = alias
@@ -627,7 +497,7 @@ def _parse_page_spec(spec, num_pages):
 
 
 def replace_labeled_field_all_pages(
-    doc, label, new_lines, right_boundary_fraction, fallback_bg, page_indices=None
+    doc, label, new_lines, right_boundary_fraction, page_indices=None
 ):
     """
     Scan pages of the document for `label`, and apply the replacement on
@@ -643,7 +513,7 @@ def replace_labeled_field_all_pages(
         if page_indices is not None and i not in page_indices:
             continue
         found = replace_labeled_field(
-            page, label, new_lines, right_boundary_fraction, fallback_bg
+            page, label, new_lines, right_boundary_fraction
         )
         found_any = found_any or found
     return found_any
@@ -665,7 +535,6 @@ def edit_coa_pdf(
     template_key, template_cfg = detect_template(doc[0].get_text())
     available_fields = template_cfg["fields"]
     right_frac = template_cfg["right_boundary_fraction"]
-    fallback_bg = template_cfg["fallback_bg"]
 
     requested = {
         "Client": client_name,
@@ -686,17 +555,16 @@ def edit_coa_pdf(
         # Trim/pad to the number of lines this template's field actually has
         new_lines = (new_lines + [""] * field_cfg["lines"])[: field_cfg["lines"]]
         results[field_name] = replace_labeled_field_all_pages(
-            doc, field_cfg["label"], new_lines, right_frac, fallback_bg
+            doc, field_cfg["label"], new_lines, right_frac
         )
 
     # Custom fields: user-defined label/value pairs, single line, searched
     # (and replaced on) qualifying pages — not restricted to this
     # template's known column layout, since these can point at any field
     # on any lab's PDF (e.g. "Name:" in the Sample Information block).
-    # Still uses THIS template's own detected background color as a
-    # fallback (not a hardcoded white), so a custom field pointed at a
-    # field that happens to sit on a colored banner (e.g. "Client:" on
-    # Cambium) doesn't leave a wrong-colored patch. An optional page
+    # Like the built-in fields, only the old text is removed, so a custom
+    # field on a coloured banner (e.g. "Client:" on Cambium) keeps its
+    # background exactly as it was. An optional page
     # filter avoids matching an unrelated same-named field elsewhere
     # (e.g. a signature "Name:" in an Authorization block).
     for label, value, pages_spec in custom_fields:
@@ -706,7 +574,6 @@ def edit_coa_pdf(
             label,
             [value],
             right_boundary_fraction=1.0,
-            fallback_bg=fallback_bg,
             page_indices=page_indices,
         )
 

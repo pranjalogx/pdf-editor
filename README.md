@@ -7,6 +7,26 @@ later) — and lets you download the edited file(s).
 
 ## Recent fixes
 
+- **No more outline/box around edited fields.** Edited values used to show
+  a faint rectangle around them in Chrome, Preview and Acrobat. That's
+  because the app painted a fill colour and pasted a copied image of the
+  background over each old value, and viewers draw the edges of those
+  pasted images slightly differently from the rest of the page. Now the
+  app removes only the old text and paints nothing, so whatever the lab
+  drew behind it (plain white on Cora Science, the patterned purple banner
+  on Cambium) stays exactly as it was. Edited fields now look just like the
+  untouched ones, e.g. the Testing Facility block.
+- **Same font on every page.** Each page of a PDF can carry its own
+  partial copy of a font, with only the letters that page used. The app
+  now looks for a copy that has all the needed letters across the whole
+  document, not just the current page. It also keeps each copy separate,
+  so repeated blocks (e.g. page 4 of a Cora report) no longer switch to
+  Helvetica or drop a letter. Helvetica is now only used for a letter the
+  lab's PDF doesn't contain anywhere.
+- **Cambium background pattern (superseded).** The earlier approach of
+  copying a nearby piece of the pattern has been replaced by the fix
+  above: the real background is never touched, so nothing needs
+  copying.
 - **Font matching is now more robust.** Previously, if the exact embedded
   font couldn't be matched by name, the app silently fell back to a plain
   Helvetica substitute — which looked subtly different from fonts like
@@ -14,15 +34,6 @@ later) — and lets you download the edited file(s).
   (e.g. `ABCDEF+`) and case, and falls back only if the real font genuinely
   can't be found or loaded — so replaced text reliably matches the
   original font.
-- **Cambium's decorative header pattern is now preserved (best-effort).**
-  The purple header isn't a flat color — it has a subtle pattern behind
-  the text. The app samples a same-style swatch from a clear nearby spot
-  (right, left, above, or below — whichever is clear of other content),
-  feathers its edges, and restores it before writing new text, so the
-  background blends in rather than showing as a flat, hard-edged patch.
-  This is a best-effort visual match (there's no access to the original
-  design file), so it may not be flawless in every case, but should look
-  right the vast majority of the time.
 - **Dedicated login screen.** A centered logo + "PDF Editor" appear above
   the password field before anything else in the app is shown; the same
   branding (centered, larger) appears atop the main app after logging in.
@@ -56,9 +67,9 @@ every week when the old value changes), the app:
    than one page (e.g. page 1 and page 3), and all occurrences get updated.
 2. Reads whatever text currently sits to the right of (and, for Address,
    below) each label.
-3. Redacts that region (whites it out, actually removing the underlying
-   text — not just covering it visually) and stamps your new text into the
-   same spot.
+3. Removes that old text (really deleting it, not just covering it
+   up) without painting anything over it, so the background stays exactly
+   as the lab made it. Then it writes your new text in the same spot.
 
 This means it keeps working automatically each week without any code
 changes, as long as the label text and general layout stay the same.
@@ -166,7 +177,7 @@ actually exist on that template:
 | Lab | Fields it updates | Notes |
 |---|---|---|
 | **Cora Science** | Client, Attention, Address (2 lines) | White page background |
-| **Cambium Analytica** | Client only | Dark purple header band — the app detects and restores this background color automatically so redacting the old client name doesn't leave a white patch on the banner |
+| **Cambium Analytica** | Client only | Patterned purple header band. Only the old text is removed, so the banner behind it is never touched |
 | Unrecognized template | Client, Attention, Address (best-effort) | Flagged in the app so you can double-check the result |
 
 If you batch-upload a mix of Cora Science and Cambium PDFs together with all
@@ -177,11 +188,13 @@ no error shown.
 ### Adding another lab later
 
 Each lab is just one entry in the `TEMPLATES` dict at the top of `app.py`:
-a snippet of text to recognize it by, which fields it has, and its
-background color (or leave it as white if there's no colored banner). No
-other code changes needed.
+a snippet of text to recognize it by, which fields it has, and where its
+Customer Info column ends. No background colour is needed, and no other
+code changes are needed.
 
-## Notes / limitations- Assumes the Customer Information fields, wherever they repeat, use the
+## Notes / limitations
+
+- Assumes the Customer Information fields, wherever they repeat, use the
   **same column layout** each time (both Cora Science and Cambium
   Analytica templates keep the same left-column position on every page
   they appear on). If a lab ever places the same field in a different
