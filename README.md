@@ -3,10 +3,23 @@
 A Streamlit app that overwrites customer-identifying fields (**Client
 Name**, **Attention**, **Address**) on Certificate of Analysis PDFs — from
 multiple lab templates (Cora Science, Cambium Analytica, more addable
-later) — and lets you download the edited file(s).
+later) — and lets you download the edited file(s). It can also combine each
+batch's MIT and Micro reports into a single PDF named after the Lot Number,
+so no separate merge website is needed.
 
 ## Recent fixes
 
+- **MIT + Micro reports are now combined automatically.** Upload both
+  reports for each batch (any file names, any order, several batches at
+  once). The app reads each report's **Lot Number**, pairs the two reports
+  that share it, puts the MIT (potency) report first and the Micro
+  (microbial) report second, applies your field changes to every page, and
+  names the result after the lot, e.g. `SF016.pdf`. A "Files that will be
+  created" table shows the pairing before you click Apply, and warnings
+  appear if a report has no partner, two reports of the same kind share a
+  lot, or a report can't be identified. Each file can now also be
+  downloaded on its own, besides the ZIP. Untick the "Combine…" box to
+  edit each upload separately as before.
 - **No more outline/box around edited fields.** Edited values used to show
   a faint rectangle around them in Chrome, Preview and Acrobat. That's
   because the app painted a fill colour and pasted a copied image of the
@@ -129,10 +142,28 @@ This opens the app in your browser (usually `http://localhost:8501`).
    Client Name and Attention sit side by side; Address Line 1 / Line 2
    underneath.
 2. Fill in Custom Fields if needed (see below).
-3. Upload one or more PDFs.
-4. Click **Apply Changes**.
-5. You'll see a count like "4 changes applied" and a single **Download all
-   as ZIP** button with every updated PDF inside.
+3. Upload the PDFs: for each batch, both the MIT and the Micro report as
+   you received them. Several batches can go in one upload, as long as
+   they're all for the same client (the fields above apply to every file).
+4. Check the **Files that will be created** table: one row per batch,
+   e.g. `SF016.pdf` = MIT `I24130…` → Micro `I24349…`.
+5. Click **Apply Changes**.
+6. Download everything with **Download all as ZIP**, or each file with its
+   own button.
+
+### Combining MIT + Micro reports
+- Reports are paired by the **Lot Number** printed on them (Cora Science's
+  "Lot Number:", Cambium's "Batch/Lot Code:"), not by file name, so the
+  lab's file names (`I24130_CoA_rev00.pdf`) or your own (`WMT003 - In
+  Process.pdf`) both work.
+- A report mentioning "Mitragyna Alkaloids" or "Kavalactones" is treated as
+  MIT and goes first; one mentioning "Microbial Examination" is Micro and
+  goes second.
+- The combined file is named `<Lot Number>.pdf`.
+- If a report's partner wasn't uploaded, it's still edited and saved as
+  `<Lot Number>.pdf` on its own, with a warning.
+- To edit files individually instead (named `<original name>_updated.pdf`),
+  untick **Combine each lot's MIT + Micro reports…**.
 
 ### Built-in fields
 Client Name, Attention, Address Line 1 / Line 2 — matched against each

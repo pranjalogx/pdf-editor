@@ -1,0 +1,4 @@
+# Local files that must never be uploaded to GitHub
+Claude outputs/
+.DS_Store
+.streamlit/secrets.toml

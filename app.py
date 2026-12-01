@@ -9,6 +9,9 @@ actually exist on that template are updated, using that template's own
 layout/background so formatting never bleeds from one lab's style into
 another's.
 
+It can also combine each batch's MIT and Micro reports (paired by the Lot
+Number printed on them) into one PDF named after the lot, MIT first.
+
 Run locally:
     pip install -r requirements.txt
     streamlit run app.py
@@ -584,6 +587,144 @@ def edit_coa_pdf(
     return out.read(), results, template_key, template_cfg["display_name"]
 
 
+# ---------------------------------------------------------------------------
+# Combining MIT + Micro reports
+# ---------------------------------------------------------------------------
+# Each batch usually arrives as two separate PDFs from the lab: an MIT
+# (potency) report and a Micro (microbial) report. Both show the same Lot
+# Number, which is how they're paired up. In the combined file the MIT
+# report always comes first, and the file is named after the Lot Number
+# (e.g. SF016.pdf) — replacing the manual merge step on a separate website.
+
+# Label text that precedes the lot/batch code on each lab's template.
+LOT_LABELS = ("Lot Number:", "Batch/Lot Code:")
+
+# Text that identifies each kind of report.
+MIT_MARKERS = ("Mitragyna Alkaloids", "Kavalactones")
+MICRO_MARKERS = ("Microbial Examination",)
+
+# Order inside a combined file: MIT first, anything unrecognised in the
+# middle, Micro last.
+_KIND_ORDER = {"MIT": 0, "Other": 1, "Micro": 2}
+
+
+def _find_lot_number(page):
+    """Return the lot/batch code printed after a known label on this page
+    (the first word to the right of the label, on the same line), or None."""
+    words = page.get_text("words")
+    for label in LOT_LABELS:
+        hits = page.search_for(label)
+        if not hits:
+            continue
+        label_rect = hits[0]
+        same_line = _line_words(
+            words, label_rect.y0, label_rect.y1, label_rect.x1, page.rect.width
+        )
+        if same_line:
+            same_line.sort(key=lambda w: w[0])
+            value = same_line[0][4].strip()
+            if value:
+                return value
+    return None
+
+
+def read_report_info(pdf_bytes):
+    """Work out a report's Lot Number and whether it's an MIT or Micro
+    report. Returns {"lot": str|None, "kind": "MIT"|"Micro"|"Other"}."""
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        lot = _find_lot_number(doc[0]) if len(doc) else None
+        text = "\n".join(page.get_text() for page in doc)
+    finally:
+        doc.close()
+
+    is_mit = any(m in text for m in MIT_MARKERS)
+    is_micro = any(m in text for m in MICRO_MARKERS)
+    if is_mit and not is_micro:
+        kind = "MIT"
+    elif is_micro and not is_mit:
+        kind = "Micro"
+    else:
+        kind = "Other"
+    return {"lot": lot, "kind": kind}
+
+
+def merge_pdfs(pdf_bytes_list):
+    """Join several PDFs into one, in the order given."""
+    merged = fitz.open()
+    for pdf_bytes in pdf_bytes_list:
+        src = fitz.open(stream=pdf_bytes, filetype="pdf")
+        merged.insert_pdf(src)
+        src.close()
+    out = merged.tobytes(garbage=1, deflate=True)
+    merged.close()
+    return out
+
+
+def _safe_filename(text):
+    cleaned = re.sub(r'[\\/:*?"<>|]+', "-", text).strip(" .")
+    return cleaned or "report"
+
+
+def plan_outputs(files, combine):
+    """
+    Decide which output PDFs to produce from the uploaded files.
+
+    files:   list of dicts with "name", "lot", "kind" (one per upload).
+    combine: when True, reports sharing a Lot Number are merged into one
+             PDF named "<Lot>.pdf", MIT first. When False, every file is
+             processed on its own, as before ("<name>_updated.pdf").
+
+    Returns a list of {"out_name", "members" (indexes into files, in
+    merge order), "notes" (list of warnings to show)}.
+    """
+    groups = []
+    if combine:
+        by_lot = {}
+        for i, f in enumerate(files):
+            if f["lot"]:
+                by_lot.setdefault(f["lot"].upper(), []).append(i)
+            else:
+                groups.append({
+                    "lot": None,
+                    "members": [i],
+                    "notes": ["No Lot Number found, so it was processed on its own."],
+                })
+        for lot_key, members in by_lot.items():
+            members.sort(key=lambda i: _KIND_ORDER[files[i]["kind"]])
+            kinds = [files[i]["kind"] for i in members]
+            notes = []
+            if len(members) == 1:
+                notes.append("No matching MIT/Micro report for this lot was uploaded, so it was saved on its own.")
+            if kinds.count("MIT") > 1 or kinds.count("Micro") > 1:
+                notes.append(
+                    f"{len(members)} reports share this lot ({', '.join(kinds)}). "
+                    "They were all combined. Check that this is intended."
+                )
+            if "Other" in kinds:
+                notes.append("A report couldn't be identified as MIT or Micro. Please check the page order.")
+            groups.append({
+                "lot": files[members[0]]["lot"],
+                "members": members,
+                "notes": notes,
+            })
+    else:
+        groups = [{"lot": None, "members": [i], "notes": []} for i in range(len(files))]
+
+    used = set()
+    for g in groups:
+        if combine and g["lot"]:
+            base = _safe_filename(g["lot"])
+        else:
+            base = files[g["members"][0]]["name"].rsplit(".", 1)[0] + "_updated"
+        name, n = f"{base}.pdf", 2
+        while name.lower() in used:
+            name, n = f"{base} ({n}).pdf", n + 1
+        used.add(name.lower())
+        g["out_name"] = name
+    return groups
+
+
 
 # ---------------------------------------------------------------------------
 # Streamlit UI
@@ -635,6 +776,48 @@ uploaded_files = st.file_uploader(
     "Upload PDF(s)", type=["pdf"], accept_multiple_files=True
 )
 
+combine_reports = st.checkbox(
+    "Combine each lot's MIT + Micro reports into one PDF (MIT first), named by Lot Number",
+    value=True,
+    help="Upload both reports for each batch, in any order and with any file "
+    "names. Reports showing the same Lot Number are joined into one file "
+    "such as SF016.pdf. Several batches can be uploaded at once. Untick to "
+    "edit each uploaded file on its own, as before.",
+)
+
+
+@st.cache_data(show_spinner=False)
+def _cached_report_info(pdf_bytes):
+    return read_report_info(pdf_bytes)
+
+
+file_infos = []
+for uf in uploaded_files or []:
+    try:
+        info = _cached_report_info(uf.getvalue())
+    except Exception:
+        info = {"lot": None, "kind": "Other"}
+    file_infos.append({"name": uf.name, **info})
+
+output_plan = plan_outputs(file_infos, combine_reports) if file_infos else []
+
+if output_plan and combine_reports:
+    st.markdown("**Files that will be created**")
+    st.dataframe(
+        [
+            {
+                "Output file": g["out_name"],
+                "Combined from (in order)": "  →  ".join(
+                    f"{file_infos[i]['kind']}: {file_infos[i]['name']}" for i in g["members"]
+                ),
+                "Check": "⚠️ " + " ".join(g["notes"]) if g["notes"] else "✓",
+            }
+            for g in output_plan
+        ],
+        hide_index=True,
+        use_container_width=True,
+    )
+
 apply_clicked = st.button("Apply Changes", type="primary", disabled=not uploaded_files)
 
 if apply_clicked:
@@ -652,17 +835,26 @@ if apply_clicked:
     any_field_provided = bool(
         new_client or new_attention or new_address1 or new_address2 or valid_custom_fields
     )
-    if not any_field_provided:
+    any_merge = any(len(g["members"]) > 1 for g in output_plan)
+    if not any_field_provided and not any_merge:
         st.info("No fields were entered, so nothing was changed. Fill in at least one field above.")
     else:
+        if not any_field_provided:
+            st.info("No fields were entered, so the reports were only combined, not edited.")
         edited_files = []       # list of (filename, bytes)
         total_changes = 0       # total successful field replacements, across all files
+        file_bytes = [uf.getvalue() for uf in uploaded_files]
 
-        for uf in uploaded_files:
-            pdf_bytes = uf.read()
+        for g in output_plan:
+            member_names = [file_infos[i]["name"] for i in g["members"]]
+            label = ", ".join(member_names)
             try:
+                if len(g["members"]) > 1:
+                    source = merge_pdfs([file_bytes[i] for i in g["members"]])
+                else:
+                    source = file_bytes[g["members"][0]]
                 new_bytes, results, template_key, template_name = edit_coa_pdf(
-                    pdf_bytes,
+                    source,
                     new_client,
                     new_attention,
                     new_address1,
@@ -670,7 +862,7 @@ if apply_clicked:
                     valid_custom_fields,
                 )
             except Exception as e:
-                st.error(f"❌ Failed to process **{uf.name}**: {e}")
+                st.error(f"❌ Failed to process **{label}**: {e}")
                 continue
 
             total_changes += sum(1 for ok in results.values() if ok)
@@ -678,37 +870,62 @@ if apply_clicked:
             missed = [field for field, ok in results.items() if not ok]
             if missed:
                 st.warning(
-                    f"⚠️ In **{uf.name}** ({template_name}), could not locate "
+                    f"⚠️ In **{g['out_name']}** ({template_name}), could not locate "
                     f"field(s): {', '.join(missed)}. Those fields were left "
                     "unchanged."
                 )
+            for note in g["notes"]:
+                st.warning(f"⚠️ **{g['out_name']}**: {note}")
 
             template_note = template_name
             if template_key == "unknown":
                 template_note += " — please double-check the output"
 
-            out_name = uf.name.rsplit(".", 1)[0] + "_updated.pdf"
-            edited_files.append((out_name, new_bytes))
-            st.success(f"✅ Processed **{uf.name}**  ·  detected template: {template_note}")
+            edited_files.append((g["out_name"], new_bytes))
+            if len(member_names) > 1:
+                st.success(
+                    f"✅ Created **{g['out_name']}** from {len(member_names)} reports "
+                    f"({' → '.join(file_infos[i]['kind'] for i in g['members'])})  ·  "
+                    f"detected template: {template_note}"
+                )
+            else:
+                st.success(f"✅ Processed **{label}** → **{g['out_name']}**  ·  detected template: {template_note}")
 
         if edited_files:
-            # Build the ZIP now and stash it in session_state — download
-            # buttons trigger a rerun, and without this the results would
-            # vanish the instant the button is clicked.
+            # Build the ZIP now and stash everything in session_state —
+            # download buttons trigger a rerun, and without this the results
+            # would vanish the instant a button is clicked.
             zip_buf = io.BytesIO()
             with zipfile.ZipFile(zip_buf, "w") as zf:
                 for name, data in edited_files:
                     zf.writestr(name, data)
             st.session_state["zip_bytes"] = zip_buf.getvalue()
+            st.session_state["edited_files"] = edited_files
             st.session_state["total_changes"] = total_changes
 
 if st.session_state.get("zip_bytes"):
     st.divider()
     n = st.session_state["total_changes"]
-    st.success(f"✅ {n} change{'s' if n != 1 else ''} applied")
+    files_out = st.session_state.get("edited_files", [])
+    st.success(
+        f"✅ {len(files_out)} file{'s' if len(files_out) != 1 else ''} ready  ·  "
+        f"{n} change{'s' if n != 1 else ''} applied"
+    )
     st.download_button(
         "⬇️ Download all as ZIP",
         data=st.session_state["zip_bytes"],
         file_name="updated_coas.zip",
         mime="application/zip",
+        type="primary",
     )
+    if len(files_out) > 1:
+        st.caption("Or download individual files:")
+    if files_out:
+        for name, data in files_out:
+            st.download_button(
+                f"⬇️ {name}",
+                data=data,
+                file_name=name,
+                mime="application/pdf",
+                key=f"dl_{name}",
+            )
