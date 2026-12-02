@@ -18,6 +18,7 @@ Run locally:
 """
 
 import base64
+import hashlib
 import io
 import os
 import re
@@ -829,15 +830,26 @@ combine_reports = st.checkbox(
 )
 
 
+# A fingerprint of this file's code. It's part of the cache key below, so
+# whenever the app is updated, results cached by the previous version are
+# ignored instead of being reused (Streamlit keeps its cache in memory
+# across code updates, so an old rule's answers could otherwise linger).
+try:
+    with open(__file__, "rb") as _f:
+        _CODE_VERSION = hashlib.sha1(_f.read()).hexdigest()
+except Exception:
+    _CODE_VERSION = "unknown"
+
+
 @st.cache_data(show_spinner=False)
-def _cached_report_info(pdf_bytes):
+def _cached_report_info(pdf_bytes, code_version):
     return read_report_info(pdf_bytes)
 
 
 file_infos = []
 for uf in uploaded_files or []:
     try:
-        info = _cached_report_info(uf.getvalue())
+        info = _cached_report_info(uf.getvalue(), _CODE_VERSION)
     except Exception:
         info = {"lot": None, "kind": "Other"}
     file_infos.append({"name": uf.name, **info})

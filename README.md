@@ -9,6 +9,11 @@ so no separate merge website is needed.
 
 ## Recent fixes
 
+- **Updates now take effect straight away.** The app remembers what it
+  read from each uploaded PDF to stay fast, and Streamlit kept those
+  results in memory across code updates, so a re-uploaded file could still
+  be judged by the previous version's rules. Cached results are now tied
+  to the app's code, so an update discards them automatically.
 - **Page order now follows one simple rule:** the report whose first test
   parameter is "Mitragynine" goes first. This also fixes the "couldn't be
   identified as MIT or Micro" warning on In-Process reports that include a
