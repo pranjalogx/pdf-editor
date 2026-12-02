@@ -599,20 +599,22 @@ def edit_coa_pdf(
 # Label text that precedes the lot/batch code on each lab's template.
 LOT_LABELS = ("Lot Number:", "Batch/Lot Code:")
 
-# Text that identifies each kind of report.
-MIT_MARKERS = ("Mitragyna Alkaloids", "Kavalactones")
+# Ordering rule for a combined file: the report whose FIRST test parameter
+# is "Mitragynine" (the MIT / In-Process report) goes first; the other
+# report(s) follow in upload order. If no report — or more than one —
+# starts with Mitragynine, the upload order is kept and a warning asks you
+# to check the page order.
+FIRST_FILE_PARAMETER = "Mitragynine"
+
+# Only used to label files in the "Files that will be created" table.
 MICRO_MARKERS = ("Microbial Examination",)
 
-# Order inside a combined file: MIT first, anything unrecognised in the
-# middle, Micro last.
-_KIND_ORDER = {"MIT": 0, "Other": 1, "Micro": 2}
 
-
-def _find_lot_number(page):
-    """Return the lot/batch code printed after a known label on this page
-    (the first word to the right of the label, on the same line), or None."""
+def _words_after_label(page, labels):
+    """Return the words printed to the right of the first of `labels` found
+    on this page (same line, left to right), or an empty list."""
     words = page.get_text("words")
-    for label in LOT_LABELS:
+    for label in labels:
         hits = page.search_for(label)
         if not hits:
             continue
@@ -622,31 +624,64 @@ def _find_lot_number(page):
         )
         if same_line:
             same_line.sort(key=lambda w: w[0])
-            value = same_line[0][4].strip()
-            if value:
-                return value
+            return [w[4].strip() for w in same_line if w[4].strip()]
+    return []
+
+
+def _find_lot_number(page):
+    """Return the lot/batch code printed after a known label, or None."""
+    found = _words_after_label(page, LOT_LABELS)
+    return found[0] if found else None
+
+
+def _first_parameter(doc):
+    """Return the first test parameter listed in the report (the first row
+    under the first "PARAMETER" column heading, e.g. "Mitragynine" or
+    "Total Aerobic Plate Count"), or None if there's no such table."""
+    for page in doc:
+        words = page.get_text("words")
+        headers = [w for w in words if w[4] == "PARAMETER"]
+        if not headers:
+            continue
+        header = min(headers, key=lambda w: (w[1], w[0]))
+        # The parameter column ends where the next heading on that line
+        # (e.g. "SPECIFICATION") begins.
+        next_heads = [
+            w for w in words
+            if abs(w[1] - header[1]) < 2 and w[0] > header[2]
+        ]
+        col_end = min((w[0] for w in next_heads), default=page.rect.width)
+        below = [
+            w for w in words
+            if w[1] > header[3] + 1 and w[0] < col_end
+        ]
+        if not below:
+            continue
+        top = min(w[1] for w in below)
+        row = sorted((w for w in below if abs(w[1] - top) < 2), key=lambda w: w[0])
+        return " ".join(w[4] for w in row).strip() or None
     return None
 
 
 def read_report_info(pdf_bytes):
-    """Work out a report's Lot Number and whether it's an MIT or Micro
-    report. Returns {"lot": str|None, "kind": "MIT"|"Micro"|"Other"}."""
+    """Work out a report's Lot Number, its first test parameter, and a label
+    for the preview table. Returns {"lot", "first_param", "kind"} where
+    kind is "MIT" (first parameter is Mitragynine), "Micro" or "Other"."""
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     try:
         lot = _find_lot_number(doc[0]) if len(doc) else None
+        first_param = _first_parameter(doc)
         text = "\n".join(page.get_text() for page in doc)
     finally:
         doc.close()
 
-    is_mit = any(m in text for m in MIT_MARKERS)
-    is_micro = any(m in text for m in MICRO_MARKERS)
-    if is_mit and not is_micro:
+    if first_param and first_param.startswith(FIRST_FILE_PARAMETER):
         kind = "MIT"
-    elif is_micro and not is_mit:
+    elif any(m in text for m in MICRO_MARKERS):
         kind = "Micro"
     else:
         kind = "Other"
-    return {"lot": lot, "kind": kind}
+    return {"lot": lot, "first_param": first_param, "kind": kind}
 
 
 def merge_pdfs(pdf_bytes_list):
@@ -691,18 +726,26 @@ def plan_outputs(files, combine):
                     "notes": ["No Lot Number found, so it was processed on its own."],
                 })
         for lot_key, members in by_lot.items():
-            members.sort(key=lambda i: _KIND_ORDER[files[i]["kind"]])
-            kinds = [files[i]["kind"] for i in members]
+            # The report whose first parameter is Mitragynine goes first;
+            # everything else keeps its upload order.
+            starts_mit = [i for i in members if files[i]["kind"] == "MIT"]
             notes = []
             if len(members) == 1:
                 notes.append("No matching MIT/Micro report for this lot was uploaded, so it was saved on its own.")
-            if kinds.count("MIT") > 1 or kinds.count("Micro") > 1:
+            elif len(starts_mit) == 1:
+                members = starts_mit + [i for i in members if i not in starts_mit]
+            else:
+                found = "no report starts" if not starts_mit else f"{len(starts_mit)} reports start"
                 notes.append(
-                    f"{len(members)} reports share this lot ({', '.join(kinds)}). "
-                    "They were all combined. Check that this is intended."
+                    f"Couldn't tell which report goes first ({found} with "
+                    f"{FIRST_FILE_PARAMETER}), so the upload order was kept. "
+                    "Please check the page order."
                 )
-            if "Other" in kinds:
-                notes.append("A report couldn't be identified as MIT or Micro. Please check the page order.")
+            if len(members) > 2:
+                notes.append(
+                    f"{len(members)} reports share this lot. They were all "
+                    "combined. Check that this is intended."
+                )
             groups.append({
                 "lot": files[members[0]]["lot"],
                 "members": members,

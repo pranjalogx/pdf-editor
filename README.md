@@ -9,6 +9,10 @@ so no separate merge website is needed.
 
 ## Recent fixes
 
+- **Page order now follows one simple rule:** the report whose first test
+  parameter is "Mitragynine" goes first. This also fixes the "couldn't be
+  identified as MIT or Micro" warning on In-Process reports that include a
+  Total Coliforms test (e.g. lot 0003762).
 - **MIT + Micro reports are now combined automatically.** Upload both
   reports for each batch (any file names, any order, several batches at
   once). The app reads each report's **Lot Number**, pairs the two reports
@@ -156,9 +160,13 @@ This opens the app in your browser (usually `http://localhost:8501`).
   "Lot Number:", Cambium's "Batch/Lot Code:"), not by file name, so the
   lab's file names (`I24130_CoA_rev00.pdf`) or your own (`WMT003 - In
   Process.pdf`) both work.
-- A report mentioning "Mitragyna Alkaloids" or "Kavalactones" is treated as
-  MIT and goes first; one mentioning "Microbial Examination" is Micro and
-  goes second.
+- **Order rule:** the report whose **first test parameter is
+  "Mitragynine"** (the MIT / In-Process report) goes first; the other
+  report follows. Micro reports start with "Total Aerobic Plate Count", so
+  they always come second.
+- If no report — or more than one — for a lot starts with Mitragynine
+  (e.g. a kava-only product, or two revisions of the same report), the
+  upload order is kept and a warning asks you to check the page order.
 - The combined file is named `<Lot Number>.pdf`.
 - If a report's partner wasn't uploaded, it's still edited and saved as
   `<Lot Number>.pdf` on its own, with a warning.
